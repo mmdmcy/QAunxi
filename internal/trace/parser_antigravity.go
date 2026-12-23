@@ -164,7 +164,7 @@ func ParseAntigravity(path string, opts ParseOptions) (*Trace, error) {
 	for cid := range childSet {
 		tr.ChildIDs = append(tr.ChildIDs, cid)
 	}
-	finalizeTrace(tr)
+	finalizeTrace(tr, opts)
 	return tr, err
 }
 

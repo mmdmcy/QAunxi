@@ -139,3 +139,40 @@ func TestHookAntigravityCLI(t *testing.T) {
 		t.Fatalf("hook antigravity failed: code=%d err=%v out=%q", code, runErr, out)
 	}
 }
+
+func TestTraceAnalyzeHTMLRedactsSourcePath(t *testing.T) {
+	fakeHome := t.TempDir()
+	t.Setenv("HOME", fakeHome)
+	t.Setenv("USERPROFILE", fakeHome)
+	t.Setenv("QAUNXI_STATE_DIR", fakeHome)
+	t.Setenv("QAUNXI_PLAYBOOK", "")
+	t.Setenv("QAUNXI_HOOK_STATE", "")
+
+	traceDir := filepath.Join(fakeHome, ".gemini", "antigravity-cli", "brain", "conv-redact", ".system_generated", "logs")
+	if err := os.MkdirAll(traceDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	trPath := filepath.Join(traceDir, "transcript.jsonl")
+	line := `{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","content":"<USER_REQUEST>\nCheck ` + fakeHome + `/app\n</USER_REQUEST>"}` + "\n"
+	if err := os.WriteFile(trPath, []byte(line), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	outHTML := filepath.Join(fakeHome, "audit.html")
+	code, err, _ := captureStdout(t, func() (int, error) {
+		return run([]string{"trace", "analyze", trPath, "--format", "html", "--out", outHTML, "--redact-paths"})
+	})
+	if err != nil || code != 0 {
+		t.Fatalf("trace analyze html failed: code=%d err=%v", code, err)
+	}
+	b, err := os.ReadFile(outHTML)
+	if err != nil {
+		t.Fatal(err)
+	}
+	html := string(b)
+	if strings.Contains(html, fakeHome) {
+		t.Fatalf("HTML leaked unredacted home path %q", fakeHome)
+	}
+	if !strings.Contains(html, "~/") {
+		t.Fatalf("expected redacted ~/ path in HTML")
+	}
+}

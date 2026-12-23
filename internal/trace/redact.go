@@ -47,6 +47,9 @@ func Redact(s string, opts ParseOptions) (string, int) {
 		if strings.Contains(s, opts.HomeDir) {
 			s = strings.ReplaceAll(s, opts.HomeDir, "~")
 		}
+		if slash := strings.ReplaceAll(opts.HomeDir, `\`, `/`); slash != opts.HomeDir && strings.Contains(s, slash) {
+			s = strings.ReplaceAll(s, slash, "~")
+		}
 	}
 	return s, count
 }

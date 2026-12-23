@@ -97,6 +97,6 @@ func ParseGenericJSONL(path string, opts ParseOptions) (*Trace, error) {
 		return nil
 	})
 	tr.ParseWarnings = warnings
-	finalizeTrace(tr)
+	finalizeTrace(tr, opts)
 	return tr, err
 }

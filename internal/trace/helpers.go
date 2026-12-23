@@ -117,7 +117,7 @@ func parseTime(s string) time.Time {
 	return time.Time{}
 }
 
-func finalizeTrace(t *Trace) {
+func finalizeTrace(t *Trace, opts ParseOptions) {
 	modelSet := map[string]struct{}{}
 	for _, s := range t.Steps {
 		if s.Model != "" {
@@ -155,6 +155,18 @@ func finalizeTrace(t *Trace) {
 	}
 	if t.SourcePath != "" && t.ID == "" {
 		t.ID = strings.TrimSuffix(filepath.Base(t.SourcePath), filepath.Ext(t.SourcePath))
+	}
+	if opts.RedactPaths || opts.RedactSecrets {
+		if t.SourcePath != "" {
+			cleanPath, n := Redact(t.SourcePath, opts)
+			t.SourcePath = cleanPath
+			t.RedactedSecrets += n
+		}
+		if t.Title != "" {
+			cleanTitle, n := Redact(t.Title, opts)
+			t.Title = cleanTitle
+			t.RedactedSecrets += n
+		}
 	}
 }
 

@@ -116,4 +116,25 @@ func TestRedactPaths(t *testing.T) {
 	if got != "reading ~/work/app/main.go" {
 		t.Fatalf("got %q", got)
 	}
+
+	// Verify Windows backslash and forward-slash variants both redact.
+	winOpts := ParseOptions{RedactSecrets: true, RedactPaths: true, HomeDir: `C:\Users\alice`}
+	gotWin, _ := Redact(`C:\Users\alice\proj\a.go and C:/Users/alice/proj/b.go`, winOpts)
+	if strings.Contains(gotWin, "alice") {
+		t.Fatalf("windows home path leaked: %q", gotWin)
+	}
+
+	// Verify ParseFile redacts SourcePath as well as step content.
+	dir := t.TempDir()
+	p := filepath.Join(dir, "transcript.jsonl")
+	if err := os.WriteFile(p, []byte(`{"role":"user","content":"hello from `+dir+`/work"}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tr, err := ParseFile(p, "jsonl", ParseOptions{RedactSecrets: true, RedactPaths: true, HomeDir: dir})
+	if err != nil {
+		t.Fatalf("ParseFile failed: %v", err)
+	}
+	if strings.Contains(tr.SourcePath, dir) || !strings.HasPrefix(tr.SourcePath, "~/") {
+		t.Fatalf("SourcePath not redacted: %q", tr.SourcePath)
+	}
 }

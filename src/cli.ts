@@ -46,6 +46,10 @@ Common starts:
   qaunxi review --url http://localhost:3000 --visual --ai --report
   qaunxi review --code
   qaunxi review --documents ./deliverable
+  qaunxi trace scan
+  qaunxi trace analyze <session-id>
+  qaunxi trace verify
+  qaunxi hook antigravity
   qaunxi status
 `;
 
@@ -82,7 +86,7 @@ const localTimezone = Intl.DateTimeFormat().resolvedOptions().timeZone ?? "UTC";
 const program: CommandSpec = {
   name: "qaunxi",
   description: "Outside QA layer for AI coding agents and AI-built software.",
-  version: "0.1.0",
+  version: "0.2.1",
   helpAfter: helpFooter,
   commands: [
     {

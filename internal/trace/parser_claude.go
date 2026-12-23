@@ -152,6 +152,6 @@ func ParseClaude(path string, opts ParseOptions) (*Trace, error) {
 		}
 	}
 	tr.IsSubagent = !hasUser
-	finalizeTrace(tr)
+	finalizeTrace(tr, opts)
 	return tr, err
 }
