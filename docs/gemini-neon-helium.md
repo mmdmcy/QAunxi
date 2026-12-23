@@ -1,0 +1,76 @@
+# Gemini 4 Neon and Gemini Helium Architecture Guide
+
+This document summarizes the published specifications, reasoning defaults, benchmark positioning, and harness behaviors of the Gemini 4 / Gemini Helium model lineup inside Google Antigravity, based on official documentation read on 2026-12-22.
+
+## Lineup overview
+
+| Model | Release date | Primary role | Thinking levels | Default in Antigravity | Context window (Antigravity) |
+|---|---|---|---|---|---|
+| Gemini 4 Carbon | Nov 2026 | Deepest long-horizon planning | `low`, `medium`, `high` | `medium` (or planner default) | Up to 512k |
+| Gemini 4 Neon | 2026-11-18 | Frontier daily coding & reasoning | `low`, `medium`, `high`, `xhigh` (`Extra`) | **`medium`** | Up to 512k |
+| Gemini 4 Hydrogen | 2026-11-12 | Fast execution & everyday edits | `low`, `medium`, `high`, `xhigh` (`Extra`) | `medium` / `high` | Up to 512k |
+| Gemini Helium | 2026-12-18 | High-efficiency execution & parallel subagents | `low`, `medium`, `high`, `xhigh` (`Extra`) | **`high`** | Up to 512k |
+
+Sources:
+- Choose a model [https://antigravity.google/docs/models.md, read 2026-12-22, dump fetchedwebpages/llm-debugging/2026-12-22-antigravity-google-docs-models-md.txt]
+- Effort command [https://antigravity.google/docs/cli/commands/effort.md, read 2026-12-22, dump fetchedwebpages/llm-debugging/2026-12-22-antigravity-google-docs-cli-commands-effort-md.txt]
+- Releases JSON [https://antigravity.google/api/releases.json, read 2026-12-22, dump fetchedwebpages/llm-debugging/2026-12-22-antigravity-google-api-releases-json.txt]
+
+## Gemini 4 Neon (`gemini-4-neon`)
+
+Gemini 4 Neon is positioned between Gemini 4 Carbon (deepest long-horizon work) and Gemini 4 Hydrogen (fast everyday execution) [https://antigravity.google/blog/gemini-4-neon-in-google-antigravity, read 2026-12-22, dump fetchedwebpages/llm-debugging/2026-12-22-antigravity-google-blog-gemini-4-neon-in-google-antigravity.txt].
+
+Published benchmark and efficiency figures:
+
+- **Artificial Analysis Intelligence Index:** 61 (#3 overall) at Extra High (`xhigh`).
+- **Artificial Analysis Coding Agent Index:** 58.6 (#1 overall).
+- **Zapier AutomationBench:** 56.3% (#1 overall).
+- **Cost per task:** 32% lower than Carbon at its `High` thinking level.
+
+### The Antigravity default-effort trap
+
+Antigravity sets **Gemini Neon's default thinking level to `Medium`**, whereas the model's benchmark headline scores are reported at `High` and `Extra High` (`xhigh`) [https://antigravity.google/docs/models.md, read 2026-12-22, dump fetchedwebpages/llm-debugging/2026-12-22-antigravity-google-docs-models-md.txt]. In multi-step debugging and UI sessions, `gemini-4-neon-medium` frequently skips summarized thinking and collapses hidden reasoning tokens on follow-up and closing turns, leading to:
+
+- Post-tool "false-done" delivery turns that emit confident summaries straight from surface priors right after exit code `0`, skipping constraint checks until user pushback triggers a sudden spike in reasoning depth.
+- Missed negative constraints after user pushback.
+- Unexamined assumptions about what is running locally.
+- Redundant file reads as contexts expand past 200k tokens.
+
+Observed effort behavior across Neon and Helium tiers:
+
+| Model & effort tier | Thinking allocation behavior | Summary-field quirk |
+|---|---|---|
+| `gemini-4-neon-medium` | Aggressive RL length penalty; frequently collapses hidden reasoning on post-tool delivery turns and emits unthinking replies | Empty summaries often reflect genuinely shallow hidden compute (dozens to low hundreds of tokens) |
+| `gemini-4-neon-high` | Sustains deep reasoning across planning, architecture, and review turns before handing off or concluding | Nearly all planning/review turns populate both hidden compute and thought summaries |
+| `gemini-helium-high` / `xhigh` | Adapts compute sharply: spends minimal tokens on mechanical pagination/reads, and deep hidden reasoning on hard judgment or batched execution | High-effort batched file writes may leave `"thinking"` empty while still consuming substantial hidden reasoning tokens in `output_tokens` |
+
+## Gemini Helium (`gemini-helium`)
+
+Gemini Helium launched on 2026-12-18 as the high-efficiency evolution for high-frequency workflows, parallel subagents, and Orchestrator execution [https://antigravity.google/blog/gemini-helium-in-google-antigravity, read 2026-12-22, dump fetchedwebpages/llm-debugging/2026-12-22-antigravity-google-blog-gemini-helium-in-google-antigravity.txt].
+
+Published benchmark and efficiency figures:
+
+- **Artificial Analysis Intelligence Index (v5.1):** 55 at Extra High (`xhigh`).
+- **Output token reduction:** Matches Hydrogen's top intelligence score at `High` while consuming **over 40% fewer output tokens**.
+- **Coding turn speed:** Up to **2x faster** at `xhigh` in internal coding tests.
+- **SWE-sweep (Antigravity CLI parallel subagents):** 18.9% at `xhigh` (up from Hydrogen's 13.5%).
+- **Repository discipline:** **54% fewer repeat file reads** in live internal coding tests, and improved flagging of unverified assumptions before editing.
+- **Default effort in Antigravity:** **`High`**, preventing the zero-thinking drop seen with Neon's `Medium` default.
+
+## Orchestrator (planner + executor pairing)
+
+Antigravity's **Orchestrator** mode coordinates two models inside a single conversation [https://antigravity.google/docs/models.md, read 2026-12-22, dump fetchedwebpages/llm-debugging/2026-12-22-antigravity-google-docs-models-md.txt]:
+
+- **Planner (`Gemini Neon High` or `Gemini Carbon High`):** Explores read-only, writes an explicit plan with re-planning triggers, reviews friction, and repairs the plan when checks fail twice.
+- **Executor (`Gemini Helium High`, falling back to `Gemini Hydrogen`):** Runs searches, edits files, executes builds and tests, and verifies results against the plan.
+
+Orchestrator avoids both extremes: spending heavy planner tokens on mechanical edits, and executing ambiguous multi-file design on a light/medium effort budget.
+
+## Recommended model and effort routing matrix
+
+| Task type | Recommended selection | Rationale |
+|---|---|---|
+| Architecture, tricky bugs, ambiguous design, strict constraints | `gemini-4-neon-high` or `gemini-4-neon-xhigh` | Eliminates `Medium` zero-thinking failures |
+| Routine feature work, refactors, multi-file debugging | `Orchestrator` (Neon `High` + Helium `High`) | High-discipline planning with fast low-token execution |
+| Parallel subagents, repository mapping, code reviews, edits from a clear spec | `gemini-helium-high` or `gemini-helium-xhigh` | 40%+ fewer output tokens, 54% fewer repeat reads, 2x faster turns at `xhigh` |
+| Long session approaching 180k–200k tokens | Start fresh session (any model) | Prevents context rot and compaction amnesia at 512k |

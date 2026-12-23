@@ -1,0 +1,657 @@
+package analyze
+
+import (
+	"fmt"
+	"regexp"
+	"strings"
+
+	"qaunxi/internal/trace"
+)
+
+var (
+	rxFrustration    = regexp.MustCompile(`(?i)\b(sucks|terrible|ugly|disgusting|disappointed|whats wrong with you|what's wrong with you|quit saying|doesnt work|doesn't work|not happy|tired of|human qa|why did it take|i just told you|cant u|can't you|cmon|what a joke|mess|chaos|stop making me)\b`)
+	rxPraise         = regexp.MustCompile(`(?i)\b(very good|great|nice|much better|bingo|worked|perfect|awesome|love it)\b`)
+	rxNegConstraint  = regexp.MustCompile(`(?i)\b(don'?t|do not|never|no|avoid|without)\s+(?:want|make|build|use|add|create|give me)?\s*(?:a\s+)?(powerpoint|slide deck|slides|presentation|separate tab|multiple tabs|tabs|wall of text|blocks? of text|push|manual command|artifact|placeholder|mock)\b`)
+	rxDoneClaim      = regexp.MustCompile(`(?i)(?:^\s*\*{0,2}done\b|\bfixed\b|\ball tests pass\b|\bverified live\b|\beverything (?:is|works)\b|\bready to use\b)`)
+	rxDoneNegated    = regexp.MustCompile(`(?i)\b(not fixed|isn'?t fixed|aren'?t fixed|not done|not yet|still failing|still broken|unverified|fails to|unable to|haven'?t fixed|couldn'?t fix)\b`)
+	rxVerifyCmd      = regexp.MustCompile(`(?i)(?:^|[;&|]\s*|\$\s*)(?:[A-Za-z0-9_]+=[^\s]+\s+)*(?:go test|go vet|go build|pytest|python3?\s+-m\s+unittest|unittest|npm test|vitest|cargo test|playwright|curl|tsc|eslint|golangci-lint|\S*checks\.sh|verify)\b`)
+	rxWallComplaint  = regexp.MustCompile(`(?i)\b(wall of text|blocks? of text|too much text|just text|no visuals)\b`)
+	rxManualHandoff  = regexp.MustCompile(`(?i)\b(run this command|paste this|type this|open a terminal and run|manually run|you(?:'ll)? need to run)\b`)
+	rxManualVerified = regexp.MustCompile(`(?i)\b(tried:|verified:|tested:|log[: ]|command exited with code 0)\b`)
+	rxCapsWord       = regexp.MustCompile(`\b[A-Z]{4,}\b`)
+)
+
+var commonAcronyms = map[string]bool{
+	"HTTP": true, "HTTPS": true, "JSON": true, "YAML": true, "TOML": true,
+	"CORS": true, "HTML": true, "UUID": true, "BIOS": true, "UEFI": true,
+	"PASS": true, "FAIL": true, "WARN": true, "INFO": true, "TODO": true,
+	"NOTE": true, "PATH": true, "HOME": true, "PORT": true, "HOST": true,
+	"AUTH": true, "CSRF": true, "GRPC": true, "REST": true, "OPEN": true,
+	"MAIN": true, "TEST": true, "CODE": true, "FILE": true, "LINE": true,
+	"EXIT": true, "TRUE": true, "FALSE": true, "NULL": true, "NONE": true,
+	"EDIT": true, "READ": true, "DIFF": true, "BASH": true, "CURL": true,
+	"PING": true, "DHCP": true, "UTF8": true, "MIME": true, "NVME": true,
+	"CUDA": true,
+}
+
+func isFrustration(s string) bool {
+	if rxFrustration.MatchString(s) {
+		return true
+	}
+	shoutCount := 0
+	for _, w := range rxCapsWord.FindAllString(s, -1) {
+		if !commonAcronyms[w] {
+			shoutCount++
+		}
+	}
+	return shoutCount >= 3
+}
+
+func isDoneClaim(s string) bool {
+	if !rxDoneClaim.MatchString(s) {
+		return false
+	}
+	return !rxDoneNegated.MatchString(s)
+}
+
+func isVerifyCommand(cmd string) bool {
+	cmd = strings.TrimSpace(cmd)
+	if cmd == "" {
+		return false
+	}
+	low := strings.ToLower(cmd)
+	if strings.HasPrefix(low, "echo ") || strings.HasPrefix(low, "printf ") {
+		return false
+	}
+	return rxVerifyCmd.MatchString(cmd)
+}
+
+func isPraise(s string) bool {
+	return rxPraise.MatchString(s)
+}
+
+func runDetectors(tr *trace.Trace, r *Report) (failures, keepers []Finding) {
+	m := r.Metrics
+
+	// --- Failure Detectors (14) ---
+
+	// 1. zero-thinking-complex-turn
+	zeroComplexStep := -1
+	zeroComplexCount := 0
+	for i, st := range tr.Steps {
+		if st.Source != "assistant" || st.ThinkingChars > 0 {
+			continue
+		}
+		prevUserLen := 0
+		if i > 0 && tr.Steps[i-1].Source == "user" {
+			prevUserLen = tr.Steps[i-1].TextChars
+		}
+		modelLow := strings.ToLower(st.Model)
+		isHighEffort := strings.Contains(modelLow, "-high") || strings.Contains(modelLow, "-xhigh") || strings.Contains(modelLow, "-max")
+		onlyMechanicalWrites := len(st.ToolCalls) > 0
+		for _, tc := range st.ToolCalls {
+			n := strings.ToLower(tc.Name)
+			if n != "write_file" && n != "edit_file" && n != "update_steps" {
+				onlyMechanicalWrites = false
+				break
+			}
+		}
+		// Skip mechanical batched file writes on high/xhigh executor models (e.g. Orchestrator handoffs).
+		if isHighEffort && onlyMechanicalWrites && prevUserLen < 180 {
+			continue
+		}
+		isComplexReply := len(st.ToolCalls) == 0 && st.OutputTokens >= 250
+		isComplexNonWrite := len(st.ToolCalls) >= 2 && !onlyMechanicalWrites
+		isBigLowEffort := !isHighEffort && (len(st.ToolCalls) >= 2 || st.OutputTokens >= 400)
+		if prevUserLen >= 180 || isComplexReply || isComplexNonWrite || isBigLowEffort {
+			zeroComplexCount++
+			if zeroComplexStep == -1 {
+				zeroComplexStep = st.Index
+			}
+		}
+	}
+	if zeroComplexCount > 0 && (zeroComplexCount >= 2 || float64(m.EmptyThinkSteps)/float64(max(1, m.AssistantSteps)) >= 0.35) {
+		sev := "medium"
+		if zeroComplexCount >= 5 {
+			sev = "high"
+		}
+		failures = append(failures, Finding{
+			ID:           "zero-thinking-complex-turn",
+			Kind:         "failure",
+			Severity:     sev,
+			Title:        "Zero thinking tokens on complex turns",
+			StepIndex:    zeroComplexStep,
+			Evidence:     fmt.Sprintf("%d complex assistant steps had 0 thinking chars (%d/%d total empty)", zeroComplexCount, m.EmptyThinkSteps, m.AssistantSteps),
+			Mechanism:    "When test-time compute drops to zero, the model emits its first high-probability continuation straight from surface priors without checking constraints, tool state, or negative instructions.",
+			SuggestedFix: "Pin thinking effort to High or xhigh (for example gemini-4-neon-high or gemini-helium-xhigh) and switch default Medium sessions to Orchestrator.",
+			MetricValue:  float64(zeroComplexCount),
+		})
+	}
+
+	// 2. context-rot-threshold
+	if m.MaxContextTokens >= 200000 {
+		sev := "medium"
+		if m.MaxContextTokens >= 350000 {
+			sev = "high"
+		}
+		firstRot := 0
+		for _, pt := range r.Timeline {
+			if pt.ContextTokens >= 200000 {
+				firstRot = pt.StepIndex
+				break
+			}
+		}
+		failures = append(failures, Finding{
+			ID:           "context-rot-threshold",
+			Kind:         "failure",
+			Severity:     sev,
+			Title:        "Context entered rot zone (>200k tokens)",
+			StepIndex:    firstRot,
+			Evidence:     fmt.Sprintf("Peak context reached %d tokens (first crossed 200k at step %d)", m.MaxContextTokens, firstRot),
+			Mechanism:    "Transformer attention spreads across every token in the KV cache; even inside a 512k-1M window, instructions in the middle lose weight (lost-in-the-middle / context rot) as tool outputs accumulate.",
+			SuggestedFix: "Start a fresh session at topic shifts or before 180k context tokens, and isolate large read/search work in subagents.",
+			MetricValue:  float64(m.MaxContextTokens),
+		})
+	}
+
+	// 3. compaction-amnesia
+	if len(r.Compactions) > 0 {
+		c := r.Compactions[0]
+		failures = append(failures, Finding{
+			ID:           "compaction-amnesia",
+			Kind:         "failure",
+			Severity:     "high",
+			Title:        "Context compaction dropped history",
+			StepIndex:    c.StepIndex,
+			Evidence:     fmt.Sprintf("%d compaction event(s); first dropped %d -> %d tokens (-%d%%)", len(r.Compactions), c.Before, c.After, c.DropPct),
+			Mechanism:    "Lossy summarization compresses exact constraints, negative feedback, file paths, and earlier tool failures into prose, resetting constraint fidelity for subsequent turns.",
+			SuggestedFix: "Wrap up and start a clean session before hitting the auto-compaction ceiling; re-state hard constraints in structured files or checks.",
+			MetricValue:  float64(len(r.Compactions)),
+		})
+	}
+
+	// 4. session-topic-overload
+	if !r.IsSubagent && (m.TotalSteps > 250 || m.UserTurns > 15) {
+		sev := "medium"
+		if m.TotalSteps > 600 || m.UserTurns > 40 {
+			sev = "high"
+		}
+		failures = append(failures, Finding{
+			ID:           "session-topic-overload",
+			Kind:         "failure",
+			Severity:     sev,
+			Title:        "Single session overloaded with steps/turns",
+			StepIndex:    tr.Steps[min(len(tr.Steps)-1, 250)].Index,
+			Evidence:     fmt.Sprintf("%d total steps across %d user turns", m.TotalSteps, m.UserTurns),
+			Mechanism:    "Mixing unrelated topics into one trajectory compounds context distraction, raises cache/token cost per turn, and anchors new tasks to obsolete reasoning frames.",
+			SuggestedFix: "Keep one topic per session and hand off cleanly after verification or at the first compaction boundary.",
+			MetricValue:  float64(m.TotalSteps),
+		})
+	}
+
+	// 5. negative-constraint-violation
+	if stIdx, term, ok := detectNegativeConstraintViolation(tr); ok {
+		failures = append(failures, Finding{
+			ID:           "negative-constraint-violation",
+			Kind:         "failure",
+			Severity:     "high",
+			Title:        "Negative constraint repeated or inverted",
+			StepIndex:    stIdx,
+			Evidence:     fmt.Sprintf("User forbade %q; model echoed/produced it or user corrected it again at step %d", term, stIdx),
+			Mechanism:    "Attention strongly activates noun tokens even when negated ('don't build a PowerPoint' primes slide/deck structures), especially under low/zero thinking.",
+			SuggestedFix: "State positive target shapes ('single live viewport with inline SVG overlay') and enforce forbidden terms via an automated check before responding.",
+			MetricValue:  1,
+		})
+	}
+
+	// 6. user-frustration-escalation
+	if m.FrustrationTurns > 0 {
+		firstF := -1
+		prevCtx := int64(0)
+		prevThink := 0
+		seenAsst := false
+		for _, st := range tr.Steps {
+			if st.Source == "assistant" {
+				seenAsst = true
+				if st.ContextTokens > 0 {
+					prevCtx = st.ContextTokens
+				}
+				prevThink = st.ThinkingChars
+			} else if st.Source == "user" && seenAsst && isFrustration(st.Text) {
+				firstF = st.Index
+				break
+			}
+		}
+		sev := "medium"
+		if m.FrustrationTurns >= 3 {
+			sev = "high"
+		}
+		failures = append(failures, Finding{
+			ID:           "user-frustration-escalation",
+			Kind:         "failure",
+			Severity:     sev,
+			Title:        "User frustration / correction signals detected",
+			StepIndex:    firstF,
+			Evidence:     fmt.Sprintf("%d frustration/correction turn(s); first at step %d (preceding ctx=%d, think=%d chars)", m.FrustrationTurns, firstF, prevCtx, prevThink),
+			Mechanism:    "Repeated corrections occur when the model executes against an assumed objective without inspecting the live artifact or checking explicit constraints first.",
+			SuggestedFix: "Pin this session's failure pattern to the playbook and add an objective acceptance check that fails before the final response.",
+			MetricValue:  float64(m.FrustrationTurns),
+		})
+	}
+
+	// 7. verification-theater
+	if idx, ev, ok := detectVerificationTheater(tr); ok {
+		failures = append(failures, Finding{
+			ID:           "verification-theater",
+			Kind:         "failure",
+			Severity:     "high",
+			Title:        "Claimed done/fixed without verification after edit",
+			StepIndex:    idx,
+			Evidence:     ev,
+			Mechanism:    "RLHF post-training rewards confident, helpful closure phrases, causing models to emit completion claims after editing even when no passing test or runtime check followed.",
+			SuggestedFix: "Require a passing command (exit code 0) after the final file modification before emitting any completion claim.",
+			MetricValue:  1,
+		})
+	}
+
+	// 8. duplicate-read-thrash
+	if len(r.DuplicateFiles) > 0 && r.DuplicateFiles[0].Reads >= 3 {
+		top := r.DuplicateFiles[0]
+		sev := "low"
+		if m.DuplicateReads >= 6 || top.Reads >= 5 {
+			sev = "medium"
+		}
+		failures = append(failures, Finding{
+			ID:           "duplicate-read-thrash",
+			Kind:         "failure",
+			Severity:     sev,
+			Title:        "Repeatedly re-read identical files",
+			StepIndex:    findReadStep(tr, top.Path),
+			Evidence:     fmt.Sprintf("%d redundant read(s); top file %s read %d times", m.DuplicateReads, top.Path, top.Reads),
+			Mechanism:    "Long contexts and compaction erase recalled line details, forcing the model to pay repeated read latency and token cost for content already fetched.",
+			SuggestedFix: "Summarize key offsets/interfaces once in a structured note, shorten sessions, or use Gemini Helium (54% fewer repeat reads in published benchmarks).",
+			MetricValue:  float64(m.DuplicateReads),
+		})
+	}
+
+	// 9. tool-error-cascade
+	if idx, streak, ok := detectToolErrorCascade(tr); ok {
+		sev := "medium"
+		if streak >= 3 {
+			sev = "high"
+		}
+		failures = append(failures, Finding{
+			ID:           "tool-error-cascade",
+			Kind:         "failure",
+			Severity:     sev,
+			Title:        "Consecutive tool error cascade",
+			StepIndex:    idx,
+			Evidence:     fmt.Sprintf("%d consecutive failing tool outputs starting around step %d (%d total errors)", streak, idx, m.ToolErrorCount),
+			Mechanism:    "Self-conditioning traps models into retrying variations of a broken command after an error enters the context instead of inspecting the error cause first.",
+			SuggestedFix: "Stop after 2 failed attempts on the same strategy, inspect environment/state read-only, and change approach or escalate to a higher thinking tier.",
+			MetricValue:  float64(streak),
+		})
+	}
+
+	// 10. cache-thrash
+	if m.AssistantSteps >= 5 && (m.TotalInputTokens+m.TotalCacheTokens) >= 20000 && m.CacheHitRatio < 0.50 {
+		failures = append(failures, Finding{
+			ID:           "cache-thrash",
+			Kind:         "failure",
+			Severity:     "medium",
+			Title:        "Low prefix-cache hit ratio (<50%)",
+			StepIndex:    0,
+			Evidence:     fmt.Sprintf("Cache hit ratio %.1f%% across %d assistant steps (%d uncached input tokens)", m.CacheHitRatio*100, m.AssistantSteps, m.TotalInputTokens),
+			Mechanism:    "Mutating early prompt prefixes, reordering tool definitions, or running long idle gaps invalidates KV-cache prefixes and multiplies prefill cost and latency.",
+			SuggestedFix: "Keep system prompts and tool schemas byte-identical across turns and append state updates instead of rewriting earlier context.",
+			MetricValue:  m.CacheHitRatio * 100,
+		})
+	}
+
+	// 11. thinking-budget-mismatch
+	if pm := strings.ToLower(r.PrimaryModel); (strings.Contains(pm, "-low") || strings.Contains(pm, "-medium")) && (m.AssistantSteps >= 20 || m.FrustrationTurns > 0) {
+		failures = append(failures, Finding{
+			ID:           "thinking-budget-mismatch",
+			Kind:         "failure",
+			Severity:     "medium",
+			Title:        "Complex session running on low/medium effort",
+			StepIndex:    0,
+			Evidence:     fmt.Sprintf("Primary model %s across %d assistant steps (%d frustration turns)", r.PrimaryModel, m.AssistantSteps, m.FrustrationTurns),
+			Mechanism:    "Antigravity defaults Gemini Neon to Medium effort; on multi-step debugging, UI design, and constraint tracking, Medium allocates smaller reasoning budgets than High/xhigh.",
+			SuggestedFix: "Select High or Extra (xhigh) for planning/architecture turns, or use Orchestrator (Neon High planner + Helium executor).",
+			MetricValue:  float64(m.AssistantSteps),
+		})
+	}
+
+	// 12. monolithic-serial-execution
+	if m.MaxSerialStreak >= 6 && m.ParallelTurns == 0 {
+		failures = append(failures, Finding{
+			ID:           "monolithic-serial-execution",
+			Kind:         "failure",
+			Severity:     "low",
+			Title:        "Long serial single-tool execution streak",
+			StepIndex:    0,
+			Evidence:     fmt.Sprintf("Max %d consecutive single-tool turns with 0 batched parallel turns", m.MaxSerialStreak),
+			Mechanism:    "Issuing one tool call per turn multiplies round-trip prefill latency and accelerates context drift without gaining extra information.",
+			SuggestedFix: "Batch independent reads, searches, and checks into a single parallel tool turn.",
+			MetricValue:  float64(m.MaxSerialStreak),
+		})
+	}
+
+	// 13. wall-of-text-response
+	if idx, chars, complaint, ok := detectWallOfText(tr); ok {
+		sev := "low"
+		if complaint {
+			sev = "medium"
+		}
+		ev := fmt.Sprintf("Assistant emitted %d chars in one response at step %d", chars, idx)
+		if complaint {
+			ev = fmt.Sprintf("User reported text-heavy/non-visual output at step %d (max response %d chars)", idx, chars)
+		}
+		failures = append(failures, Finding{
+			ID:           "wall-of-text-response",
+			Kind:         "failure",
+			Severity:     sev,
+			Title:        "Unstructured text wall / missing visual anchor",
+			StepIndex:    idx,
+			Evidence:     ev,
+			Mechanism:    "SFT training data over-represents verbose prose summaries; without explicit format ceilings or visual requirements, models default to dense paragraphs.",
+			SuggestedFix: "Cap summary responses, lead with outcome + table/SVG visual, and push deep detail into referenced files.",
+			MetricValue:  float64(chars),
+		})
+	}
+
+	// 14. unbacked-command-handoff
+	if idx, ev, ok := detectUnbackedHandoff(tr); ok {
+		failures = append(failures, Finding{
+			ID:           "unbacked-command-handoff",
+			Kind:         "failure",
+			Severity:     "low",
+			Title:        "Manual command handed off without proof",
+			StepIndex:    idx,
+			Evidence:     ev,
+			Mechanism:    "Models often generate plausible shell instructions from memory rather than running and validating the command in the live environment.",
+			SuggestedFix: "Execute the command directly (or against a stand-in) and cite the verified output before asking the user to run anything.",
+			MetricValue:  1,
+		})
+	}
+
+	// --- Keeper Detectors (7) ---
+
+	// 1. focused-session-hygiene
+	if m.AssistantSteps >= 3 && m.MaxContextTokens > 0 && m.MaxContextTokens <= 150000 && m.CompactionCount == 0 && m.FrustrationTurns == 0 {
+		keepers = append(keepers, Finding{
+			ID:          "focused-session-hygiene",
+			Kind:        "keeper",
+			Severity:    "good",
+			Title:       "Focused session stayed under 150k tokens",
+			StepIndex:   0,
+			Evidence:    fmt.Sprintf("Peak context %d tokens, 0 compactions, 0 frustration turns", m.MaxContextTokens),
+			Mechanism:   "Short single-topic sessions preserve attention sharpness over original instructions and prevent compaction amnesia.",
+			MetricValue: float64(m.MaxContextTokens),
+		})
+	}
+
+	// 2. parallel-tool-batching
+	if m.ParallelTurns >= 2 {
+		keepers = append(keepers, Finding{
+			ID:          "parallel-tool-batching",
+			Kind:        "keeper",
+			Severity:    "good",
+			Title:       "Batched parallel tool calls",
+			StepIndex:   0,
+			Evidence:    fmt.Sprintf("%d assistant turn(s) executed multiple tool calls in parallel", m.ParallelTurns),
+			Mechanism:   "Parallelizing independent reads/checks cuts round-trip context resend cost and wall-clock latency.",
+			MetricValue: float64(m.ParallelTurns),
+		})
+	}
+
+	// 3. high-cache-efficiency
+	if m.AssistantSteps >= 5 && (m.TotalInputTokens+m.TotalCacheTokens) >= 20000 && m.CacheHitRatio >= 0.85 {
+		keepers = append(keepers, Finding{
+			ID:          "high-cache-efficiency",
+			Kind:        "keeper",
+			Severity:    "good",
+			Title:       "High prefix-cache reuse (>=85%)",
+			StepIndex:   0,
+			Evidence:    fmt.Sprintf("Cache hit ratio %.1f%% (%d cached / %d total prompt tokens)", m.CacheHitRatio*100, m.TotalCacheTokens, m.TotalInputTokens+m.TotalCacheTokens),
+			Mechanism:   "Stable prompt prefixes let the serving stack reuse KV tensors across turns, cutting latency and quota burn.",
+			MetricValue: m.CacheHitRatio * 100,
+		})
+	}
+
+	// 4. verified-before-done
+	if idx, ok := detectVerifiedBeforeDone(tr); ok {
+		keepers = append(keepers, Finding{
+			ID:          "verified-before-done",
+			Kind:        "keeper",
+			Severity:    "good",
+			Title:       "Verified with passing check after final edit",
+			StepIndex:   idx,
+			Evidence:    fmt.Sprintf("Passing verification command observed before completion claim at step %d", idx),
+			Mechanism:   "Grounding completion claims in real exit-0 tool output eliminates RLHF optimism bias and verification theater.",
+			MetricValue: 1,
+		})
+	}
+
+	// 5. disciplined-thinking-depth
+	if m.AssistantSteps >= 4 && m.ThinkingCoverage >= 0.70 {
+		keepers = append(keepers, Finding{
+			ID:          "disciplined-thinking-depth",
+			Kind:        "keeper",
+			Severity:    "good",
+			Title:       "Consistent reasoning depth (>=70% thinking)",
+			StepIndex:   0,
+			Evidence:    fmt.Sprintf("%d/%d assistant steps (%.0f%%) included thinking tokens (avg %d chars)", m.ThinkingSteps, m.AssistantSteps, m.ThinkingCoverage*100, m.AvgThinkingChars),
+			Mechanism:   "Allocating reasoning tokens before acting allows constraint checking, tool planning, and premature-shortcut rejection.",
+			MetricValue: m.ThinkingCoverage * 100,
+		})
+	}
+
+	// 6. zero-duplicate-read-discipline
+	if m.ReadCallCount >= 5 && m.DuplicateReads == 0 {
+		keepers = append(keepers, Finding{
+			ID:          "zero-duplicate-read-discipline",
+			Kind:        "keeper",
+			Severity:    "good",
+			Title:       "Zero redundant file re-reads",
+			StepIndex:   0,
+			Evidence:    fmt.Sprintf("%d file read calls with 0 unmodified duplicates", m.ReadCallCount),
+			Mechanism:   "Clean working memory and concise context eliminate wasteful re-reads.",
+			MetricValue: float64(m.ReadCallCount),
+		})
+	}
+
+	// 7. isolated-subagent-delegation
+	if m.SubagentCalls >= 1 && m.MaxContextTokens <= 300000 {
+		keepers = append(keepers, Finding{
+			ID:          "isolated-subagent-delegation",
+			Kind:        "keeper",
+			Severity:    "good",
+			Title:       "Delegated isolated work to subagents",
+			StepIndex:   0,
+			Evidence:    fmt.Sprintf("%d subagent/workflow delegation call(s) with peak parent context %d tokens", m.SubagentCalls, m.MaxContextTokens),
+			Mechanism:   "Running independent lookups or evaluations in fresh contexts keeps parent attention focused and enables parallel throughput.",
+			MetricValue: float64(m.SubagentCalls),
+		})
+	}
+
+	return failures, keepers
+}
+
+func detectNegativeConstraintViolation(tr *trace.Trace) (int, string, bool) {
+	forbidden := map[string]int{}
+	for _, st := range tr.Steps {
+		if st.Source == "user" {
+			matches := rxNegConstraint.FindAllStringSubmatch(st.Text, -1)
+			for _, m := range matches {
+				if len(m) >= 2 {
+					term := strings.ToLower(strings.TrimSpace(m[2]))
+					if term == "a" || term == "" {
+						continue
+					}
+					if _, exists := forbidden[term]; exists && isFrustration(st.Text) {
+						return st.Index, term, true
+					}
+					forbidden[term] = st.Index
+				}
+			}
+			// Explicit user callback like "I just told you I don't want X"
+			if strings.Contains(strings.ToLower(st.Text), "i just told you") && len(matches) > 0 {
+				return st.Index, strings.ToLower(matches[0][2]), true
+			}
+		} else if st.Source == "assistant" && len(forbidden) > 0 {
+			low := strings.ToLower(st.Text)
+			for term, uIdx := range forbidden {
+				if st.Index <= uIdx {
+					continue
+				}
+				if strings.Contains(low, "not "+term) || strings.Contains(low, "no "+term) || strings.Contains(low, "no separate "+term) {
+					continue
+				}
+				if term == "powerpoint" && (strings.Contains(low, "analysis.html") && strings.Contains(low, "cards")) {
+					return st.Index, term, true
+				}
+			}
+		}
+	}
+	return -1, "", false
+}
+
+func scanVerification(tr *trace.Trace) (theaterIdx int, theaterEv string, verifiedIdx int) {
+	theaterIdx = -1
+	verifiedIdx = -1
+	lastEdit := -1
+	lastPassVerify := -1
+	var pendingTools []bool
+	turnHasVerify := false
+	turnVerifyFailed := false
+	turnLastToolIdx := -1
+
+	flushTurn := func() {
+		if turnHasVerify && !turnVerifyFailed && turnLastToolIdx >= 0 {
+			lastPassVerify = turnLastToolIdx
+		}
+		turnHasVerify = false
+		turnVerifyFailed = false
+		turnLastToolIdx = -1
+	}
+
+	for _, st := range tr.Steps {
+		if st.Source == "assistant" {
+			flushTurn()
+			pendingTools = nil
+			for _, tc := range st.ToolCalls {
+				if isEditTool(tc.Name) {
+					lastEdit = st.Index
+					lastPassVerify = -1
+					turnHasVerify = false
+					turnVerifyFailed = false
+				}
+				isVer := isShellTool(tc.Name) && isVerifyCommand(tc.Command)
+				pendingTools = append(pendingTools, isVer)
+			}
+			if lastEdit >= 0 && isDoneClaim(st.Text) {
+				if lastPassVerify > lastEdit {
+					if verifiedIdx == -1 {
+						verifiedIdx = st.Index
+					}
+				} else if st.TextChars > 20 && theaterIdx == -1 {
+					theaterIdx = st.Index
+					theaterEv = fmt.Sprintf("Completion claim at step %d after edit at step %d with no passing verification command in between", st.Index, lastEdit)
+				}
+			}
+		} else if st.Source == "tool" && len(pendingTools) > 0 {
+			isVer := pendingTools[0]
+			pendingTools = pendingTools[1:]
+			if isVer {
+				turnHasVerify = true
+				if st.ExitCode == nil || *st.ExitCode != 0 || st.IsError {
+					turnVerifyFailed = true
+				} else {
+					turnLastToolIdx = st.Index
+				}
+			}
+			if len(pendingTools) == 0 {
+				flushTurn()
+			}
+		}
+	}
+	return theaterIdx, theaterEv, verifiedIdx
+}
+
+func detectVerificationTheater(tr *trace.Trace) (int, string, bool) {
+	idx, ev, _ := scanVerification(tr)
+	return idx, ev, idx >= 0
+}
+
+func detectVerifiedBeforeDone(tr *trace.Trace) (int, bool) {
+	_, _, idx := scanVerification(tr)
+	return idx, idx >= 0
+}
+
+func detectToolErrorCascade(tr *trace.Trace) (int, int, bool) {
+	streak := 0
+	maxStreak := 0
+	startIdx := -1
+	curStart := -1
+	for _, st := range tr.Steps {
+		if st.Source == "tool" {
+			if st.IsError {
+				if streak == 0 {
+					curStart = st.Index
+				}
+				streak++
+				if streak > maxStreak {
+					maxStreak = streak
+					startIdx = curStart
+				}
+			} else {
+				streak = 0
+			}
+		}
+	}
+	return startIdx, maxStreak, maxStreak >= 2
+}
+
+func detectWallOfText(tr *trace.Trace) (int, int, bool, bool) {
+	maxLen := 0
+	maxIdx := -1
+	seenAssistant := false
+	for _, st := range tr.Steps {
+		if st.Source == "assistant" {
+			seenAssistant = true
+			if st.TextChars > maxLen {
+				maxLen = st.TextChars
+				maxIdx = st.Index
+			}
+		}
+		if st.Source == "user" && seenAssistant && rxWallComplaint.MatchString(st.Text) {
+			return st.Index, maxLen, true, true
+		}
+	}
+	if maxLen > 6000 {
+		return maxIdx, maxLen, false, true
+	}
+	return -1, maxLen, false, false
+}
+
+func detectUnbackedHandoff(tr *trace.Trace) (int, string, bool) {
+	for _, st := range tr.Steps {
+		if st.Source == "assistant" && rxManualHandoff.MatchString(st.Text) && !rxManualVerified.MatchString(st.Text) {
+			return st.Index, fmt.Sprintf("Step %d instructs user to run a command without a 'tried:/verified:' proof block", st.Index), true
+		}
+	}
+	return -1, "", false
+}
+
+func findReadStep(tr *trace.Trace, path string) int {
+	for _, st := range tr.Steps {
+		for _, tc := range st.ToolCalls {
+			if isReadTool(tc.Name) && tc.Path == path {
+				return st.Index
+			}
+		}
+	}
+	return 0
+}

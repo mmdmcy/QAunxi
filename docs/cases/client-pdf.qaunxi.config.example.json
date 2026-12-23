@@ -1,0 +1,35 @@
+{
+  "$schema": "https://qaunxi.local/config.schema.json",
+  "mode": "document-qa",
+  "profile": "document",
+  "projectName": "Client PDF deliverable",
+  "targets": [
+    {
+      "id": "client-pdf",
+      "kind": "document",
+      "path": "./deliverable",
+      "allowedExtensions": [".pdf"],
+      "requireA4": true,
+      "forbiddenText": [
+        "Reproducibility",
+        "SDK version",
+        "Gates passed",
+        "internal-model-name",
+        "/home/",
+        "TODO",
+        "FIXME",
+        "lorem ipsum"
+      ],
+      "render": "samples"
+    }
+  ],
+  "learning": {
+    "enabled": true,
+    "autoPromoteExplicit": true
+  },
+  "llm": {
+    "enabled": false,
+    "provider": "openai",
+    "apiKeyEnv": "OPENAI_API_KEY"
+  }
+}

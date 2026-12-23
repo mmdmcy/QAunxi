@@ -1,0 +1,421 @@
+package analyze
+
+import (
+	"encoding/json"
+	"math"
+	"sort"
+	"strings"
+
+	"qaunxi/internal/trace"
+)
+
+// Report is the complete diagnostic result for a single trace.
+type Report struct {
+	SessionID       string         `json:"session_id"`
+	Provider        string         `json:"provider"`
+	Title           string         `json:"title"`
+	SourcePath      string         `json:"source_path"`
+	IsSubagent      bool           `json:"is_subagent"`
+	Models          []string       `json:"models"`
+	PrimaryModel    string         `json:"primary_model"`
+	ModelSwitches   int            `json:"model_switches"`
+	Metrics         Metrics        `json:"metrics"`
+	Timeline        []ContextPoint `json:"timeline"`
+	Compactions     []Compaction   `json:"compactions,omitempty"`
+	HealthScore     int            `json:"health_score"`
+	Grade           string         `json:"grade"`
+	ScoreBreakdown  []ScoreItem    `json:"score_breakdown"`
+	Failures        []Finding      `json:"failures"`
+	Keepers         []Finding      `json:"keepers"`
+	DuplicateFiles  []FileCount    `json:"duplicate_files,omitempty"`
+	ChildIDs        []string       `json:"child_ids,omitempty"`
+	RedactedSecrets int            `json:"redacted_secrets,omitempty"`
+	ParseWarnings   int            `json:"parse_warnings,omitempty"`
+}
+
+// Metrics holds aggregated telemetry for a trace.
+type Metrics struct {
+	TotalSteps        int            `json:"total_steps"`
+	UserTurns         int            `json:"user_turns"`
+	AssistantSteps    int            `json:"assistant_steps"`
+	ToolSteps         int            `json:"tool_steps"`
+	TotalInputTokens  int64          `json:"total_input_tokens"`
+	TotalCacheTokens  int64          `json:"total_cache_tokens"`
+	TotalOutputTokens int64          `json:"total_output_tokens"`
+	CacheHitRatio     float64        `json:"cache_hit_ratio"`
+	MaxContextTokens  int64          `json:"max_context_tokens"`
+	AvgOutputTokens   int64          `json:"avg_output_tokens"`
+	CompactionCount   int            `json:"compaction_count"`
+	ThinkingSteps           int            `json:"thinking_steps"`
+	EmptyThinkSteps         int            `json:"empty_think_steps"`
+	ThinkingCoverage        float64        `json:"thinking_coverage"`
+	AvgThinkingChars        int            `json:"avg_thinking_chars"`
+	AvgHiddenThinkingTokens int64          `json:"avg_hidden_thinking_tokens"`
+	ShallowThinkingSteps    int            `json:"shallow_thinking_steps"`
+	ToolCallCount     int            `json:"tool_call_count"`
+	ToolErrorCount    int            `json:"tool_error_count"`
+	DuplicateReads    int            `json:"duplicate_reads"`
+	ReadCallCount     int            `json:"read_call_count"`
+	EditCallCount     int            `json:"edit_call_count"`
+	SubagentCalls     int            `json:"subagent_calls"`
+	MaxSerialStreak   int            `json:"max_serial_streak"`
+	ParallelTurns     int            `json:"parallel_turns"`
+	FrustrationTurns  int            `json:"frustration_turns"`
+	PraiseTurns       int            `json:"praise_turns"`
+	MaxResponseChars  int            `json:"max_response_chars"`
+	TopTools          []ToolStat     `json:"top_tools,omitempty"`
+	ModelCounts       map[string]int `json:"model_counts,omitempty"`
+}
+
+// ToolStat counts calls per tool name.
+type ToolStat struct {
+	Name  string `json:"name"`
+	Count int    `json:"count"`
+}
+
+// FileCount counts redundant reads of the same file.
+type FileCount struct {
+	Path  string `json:"path"`
+	Reads int    `json:"reads"`
+}
+
+// ContextPoint captures per-step telemetry for timeline visualization.
+type ContextPoint struct {
+	StepIndex     int    `json:"step_index"`
+	Source        string `json:"source"`
+	ContextTokens        int64  `json:"context_tokens"`
+	OutputTokens         int64  `json:"output_tokens"`
+	HiddenThinkingTokens int64  `json:"hidden_thinking_tokens"`
+	ThinkingChars        int    `json:"thinking_chars"`
+	ToolCount     int    `json:"tool_count"`
+	IsError       bool   `json:"is_error,omitempty"`
+	IsCompaction  bool   `json:"is_compaction,omitempty"`
+	IsFrustration bool   `json:"is_frustration,omitempty"`
+	IsPraise      bool   `json:"is_praise,omitempty"`
+	ZeroThink     bool   `json:"zero_think,omitempty"`
+}
+
+// Compaction marks a context window drop exceeding 35% between planner steps.
+type Compaction struct {
+	StepIndex int   `json:"step_index"`
+	Before    int64 `json:"before_tokens"`
+	After     int64 `json:"after_tokens"`
+	DropPct   int   `json:"drop_pct"`
+}
+
+// Finding describes one detected failure or good pattern ("keeper").
+type Finding struct {
+	ID           string  `json:"id"`
+	Kind         string  `json:"kind"`     // failure | keeper
+	Severity     string  `json:"severity"` // high | medium | low | good
+	Title        string  `json:"title"`
+	StepIndex    int     `json:"step_index"`
+	Evidence     string  `json:"evidence"`
+	Mechanism    string  `json:"mechanism"`
+	SuggestedFix string  `json:"suggested_fix"`
+	MetricValue  float64 `json:"metric_value,omitempty"`
+}
+
+// ScoreItem records one transparent term of the Health Score formula.
+type ScoreItem struct {
+	Rule  string `json:"rule"`
+	Delta int    `json:"delta"`
+	Note  string `json:"note"`
+}
+
+// Analyze runs metrics extraction, all failure/keeper detectors, and transparent scoring.
+func Analyze(tr *trace.Trace) Report {
+	r := Report{
+		SessionID:       tr.ID,
+		Provider:        tr.Provider,
+		Title:           tr.Title,
+		SourcePath:      tr.SourcePath,
+		IsSubagent:      tr.IsSubagent,
+		Models:          append([]string(nil), tr.Models...),
+		ModelSwitches:   len(tr.ModelSwitches),
+		ChildIDs:        append([]string(nil), tr.ChildIDs...),
+		RedactedSecrets: tr.RedactedSecrets,
+		ParseWarnings:   tr.ParseWarnings,
+	}
+	m := &r.Metrics
+	m.TotalSteps = len(tr.Steps)
+	m.ModelCounts = map[string]int{}
+
+	toolCounts := map[string]int{}
+	readsSinceEdit := map[string]int{}
+	totalReads := map[string]int{}
+	var thinkSum int64
+	var hiddenThinkSum int64
+	var prevCtx int64
+	serialStreak := 0
+	seenAssistant := false
+
+	for _, st := range tr.Steps {
+		pt := ContextPoint{
+			StepIndex:     st.Index,
+			Source:        st.Source,
+			ContextTokens: st.ContextTokens,
+			OutputTokens:  st.OutputTokens,
+			ThinkingChars: st.ThinkingChars,
+			ToolCount:     len(st.ToolCalls),
+			IsError:       st.IsError,
+		}
+
+		switch st.Source {
+		case "user":
+			m.UserTurns++
+			if seenAssistant && isFrustration(st.Text) {
+				m.FrustrationTurns++
+				pt.IsFrustration = true
+			} else if isPraise(st.Text) {
+				m.PraiseTurns++
+				pt.IsPraise = true
+			}
+		case "checkpoint":
+			pt.IsCompaction = true
+		case "tool":
+			m.ToolSteps++
+			if st.IsError {
+				m.ToolErrorCount++
+			}
+		case "assistant":
+			seenAssistant = true
+			m.AssistantSteps++
+			if st.Model != "" {
+				m.ModelCounts[st.Model]++
+			}
+			m.TotalInputTokens += st.InputTokens
+			m.TotalCacheTokens += st.CacheReadTokens
+			m.TotalOutputTokens += st.OutputTokens
+			if st.ContextTokens > m.MaxContextTokens {
+				m.MaxContextTokens = st.ContextTokens
+			}
+			if prevCtx >= 50000 && st.ContextTokens > 0 && float64(st.ContextTokens) < float64(prevCtx)*0.65 {
+				dropPct := int(math.Round((1 - float64(st.ContextTokens)/float64(prevCtx)) * 100))
+				r.Compactions = append(r.Compactions, Compaction{
+					StepIndex: st.Index, Before: prevCtx, After: st.ContextTokens, DropPct: dropPct,
+				})
+				pt.IsCompaction = true
+			}
+			if st.ContextTokens > 0 {
+				prevCtx = st.ContextTokens
+			}
+			if st.ThinkingChars > 0 {
+				m.ThinkingSteps++
+				thinkSum += int64(st.ThinkingChars)
+			} else {
+				m.EmptyThinkSteps++
+				pt.ZeroThink = true
+			}
+			visBytes := st.TextChars
+			if len(st.ToolCalls) > 0 {
+				if b, err := json.Marshal(st.ToolCalls); err == nil {
+					visBytes += len(b)
+				}
+			}
+			estVisTok := int64(math.Round(float64(visBytes) / 3.8))
+			hiddenTok := st.OutputTokens - estVisTok
+			if hiddenTok < 0 {
+				hiddenTok = 0
+			}
+			pt.HiddenThinkingTokens = hiddenTok
+			hiddenThinkSum += hiddenTok
+			if st.OutputTokens > 0 && hiddenTok < 50 {
+				m.ShallowThinkingSteps++
+			}
+			if st.TextChars > m.MaxResponseChars {
+				m.MaxResponseChars = st.TextChars
+			}
+			nTools := len(st.ToolCalls)
+			m.ToolCallCount += nTools
+			if nTools == 1 {
+				serialStreak++
+				if serialStreak > m.MaxSerialStreak {
+					m.MaxSerialStreak = serialStreak
+				}
+			} else {
+				if nTools >= 2 {
+					m.ParallelTurns++
+				}
+				serialStreak = 0
+			}
+			for _, tc := range st.ToolCalls {
+				toolCounts[tc.Name]++
+				if isSubagentTool(tc.Name) {
+					m.SubagentCalls++
+				}
+				if isEditTool(tc.Name) {
+					m.EditCallCount++
+					if tc.Path != "" {
+						prefix := tc.Path + "|"
+						delete(readsSinceEdit, tc.Path)
+						for k := range readsSinceEdit {
+							if strings.HasPrefix(k, prefix) {
+								delete(readsSinceEdit, k)
+							}
+						}
+					}
+				} else if isReadTool(tc.Name) {
+					m.ReadCallCount++
+					if tc.Path != "" {
+						sig := readSignature(tc)
+						totalReads[tc.Path]++
+						readsSinceEdit[sig]++
+						if readsSinceEdit[sig] > 1 {
+							m.DuplicateReads++
+						}
+					}
+				}
+			}
+		}
+
+		if st.Source == "assistant" || st.Source == "user" || st.IsError || pt.IsCompaction {
+			r.Timeline = append(r.Timeline, pt)
+		}
+	}
+
+	if m.CompactionCount == 0 {
+		m.CompactionCount = len(r.Compactions)
+	}
+	if m.AssistantSteps > 0 {
+		m.AvgOutputTokens = m.TotalOutputTokens / int64(m.AssistantSteps)
+		m.ThinkingCoverage = float64(m.ThinkingSteps) / float64(m.AssistantSteps)
+		m.AvgThinkingChars = int(thinkSum / int64(m.AssistantSteps))
+		m.AvgHiddenThinkingTokens = hiddenThinkSum / int64(m.AssistantSteps)
+	}
+	denom := m.TotalInputTokens + m.TotalCacheTokens
+	if denom > 0 {
+		m.CacheHitRatio = float64(m.TotalCacheTokens) / float64(denom)
+	}
+
+	// Primary model = highest assistant step count.
+	maxMC := -1
+	for mod, c := range m.ModelCounts {
+		if c > maxMC || (c == maxMC && mod < r.PrimaryModel) {
+			maxMC = c
+			r.PrimaryModel = mod
+		}
+	}
+
+	for name, cnt := range toolCounts {
+		m.TopTools = append(m.TopTools, ToolStat{Name: name, Count: cnt})
+	}
+	sort.Slice(m.TopTools, func(i, j int) bool {
+		if m.TopTools[i].Count == m.TopTools[j].Count {
+			return m.TopTools[i].Name < m.TopTools[j].Name
+		}
+		return m.TopTools[i].Count > m.TopTools[j].Count
+	})
+	if len(m.TopTools) > 10 {
+		m.TopTools = m.TopTools[:10]
+	}
+
+	// Only surface files that actually had repeated identical slices (not clean pagination).
+	dupByPath := map[string]int{}
+	for sig, cnt := range readsSinceEdit {
+		if cnt >= 2 {
+			p := sig
+			if i := strings.IndexByte(sig, '|'); i >= 0 {
+				p = sig[:i]
+			}
+			dupByPath[p] += cnt
+		}
+	}
+	for p, cnt := range dupByPath {
+		r.DuplicateFiles = append(r.DuplicateFiles, FileCount{Path: p, Reads: cnt})
+	}
+	if len(r.DuplicateFiles) == 0 && m.DuplicateReads > 0 {
+		for p, cnt := range totalReads {
+			if cnt >= 3 {
+				r.DuplicateFiles = append(r.DuplicateFiles, FileCount{Path: p, Reads: cnt})
+			}
+		}
+	}
+	sort.Slice(r.DuplicateFiles, func(i, j int) bool {
+		if r.DuplicateFiles[i].Reads == r.DuplicateFiles[j].Reads {
+			return r.DuplicateFiles[i].Path < r.DuplicateFiles[j].Path
+		}
+		return r.DuplicateFiles[i].Reads > r.DuplicateFiles[j].Reads
+	})
+
+	r.Failures, r.Keepers = runDetectors(tr, &r)
+	r.HealthScore, r.Grade, r.ScoreBreakdown = computeScore(&r)
+	return r
+}
+
+func computeScore(r *Report) (int, string, []ScoreItem) {
+	score := 100
+	items := []ScoreItem{{Rule: "base", Delta: 100, Note: "starting score"}}
+	add := func(rule string, delta int, note string) {
+		if delta == 0 {
+			return
+		}
+		score += delta
+		items = append(items, ScoreItem{Rule: rule, Delta: delta, Note: note})
+	}
+	for _, f := range r.Failures {
+		switch f.Severity {
+		case "high":
+			add(f.ID, -15, f.Title)
+		case "medium":
+			add(f.ID, -8, f.Title)
+		default:
+			add(f.ID, -4, f.Title)
+		}
+	}
+	for _, k := range r.Keepers {
+		add(k.ID, +3, k.Title)
+	}
+	if score < 0 {
+		score = 0
+	}
+	if score > 100 {
+		score = 100
+	}
+	grade := "F"
+	switch {
+	case score >= 90:
+		grade = "A"
+	case score >= 80:
+		grade = "B"
+	case score >= 68:
+		grade = "C"
+	case score >= 52:
+		grade = "D"
+	}
+	return score, grade, items
+}
+
+func isReadTool(name string) bool {
+	n := strings.ToLower(name)
+	return n == "read_file" || n == "read" || n == "view_file" || n == "open_file"
+}
+
+func isEditTool(name string) bool {
+	n := strings.ToLower(name)
+	return n == "edit_file" || n == "write_file" || n == "write" || n == "edit" || n == "apply_patch" || n == "replace_file_content"
+}
+
+func isSubagentTool(name string) bool {
+	n := strings.ToLower(name)
+	return strings.Contains(n, "subagent") || n == "task" || n == "run_workflow"
+}
+
+func isShellTool(name string) bool {
+	n := strings.ToLower(name)
+	return n == "run_command" || n == "bash" || n == "shell" || n == "shell_command" || n == "exec_command"
+}
+
+func readSignature(tc trace.ToolCall) string {
+	// Include pagination/range args so sequential chunk reads aren't miscounted as duplicates.
+	var parts []string
+	for _, k := range []string{"StartLine", "EndLine", "ByteOffset", "VideoOptions", "AudioOptions", "DocumentOptions", "SpreadsheetOptions"} {
+		if v := tc.Args[k]; v != "" {
+			parts = append(parts, k+"="+v)
+		}
+	}
+	if len(parts) == 0 {
+		return tc.Path
+	}
+	return tc.Path + "|" + strings.Join(parts, ",")
+}

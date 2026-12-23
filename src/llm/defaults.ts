@@ -1,0 +1,2 @@
+export const DEFAULT_OPENAI_MODEL = "gpt-5-mini";
+export const DEFAULT_OPENAI_MODEL_ENV = "QAUNXI_OPENAI_MODEL";

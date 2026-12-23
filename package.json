@@ -1,0 +1,40 @@
+{
+  "name": "qaunxi",
+  "version": "0.2.0",
+  "description": "Outside QA layer for Codex and AI-built software.",
+  "type": "module",
+  "main": "./src/index.ts",
+  "bin": {
+    "qaunxi": "./src/cli.ts"
+  },
+  "files": [
+    "src",
+    "!src/__tests__",
+    "README.md",
+    "qaunxi.config.example.json"
+  ],
+  "scripts": {
+    "browsers:install": "playwright install chromium",
+    "install:cli": "node scripts/install-cli.mjs",
+    "dev": "node src/cli.ts",
+    "doctor": "node src/cli.ts doctor",
+    "qa:init": "node src/cli.ts init",
+    "qa:run-config": "node src/cli.ts run --config qaunxi.config.json",
+    "test": "node --test --test-concurrency=2 \"src/**/*.test.ts\" \"scripts/*.test.mjs\"",
+    "typecheck": "npm install --no-save --ignore-scripts typescript@6.0.3 @types/node@25.8.0 && tsc -p tsconfig.json",
+    "qa:web": "node src/cli.ts run"
+  },
+  "engines": {
+    "node": ">=22.18"
+  },
+  "keywords": [
+    "qa",
+    "ai-agent",
+    "playwright",
+    "quality-assurance"
+  ],
+  "license": "MIT",
+  "dependencies": {
+    "playwright": "^1.66.0"
+  }
+}

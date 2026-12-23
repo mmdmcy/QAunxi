@@ -1,0 +1,55 @@
+{
+  "$schema": "https://qaunxi.local/config.schema.json",
+  "mode": "web-ui-ux",
+  "profile": "auto",
+  "projectName": "My App",
+  "targets": [
+    {
+      "id": "local-web",
+      "kind": "web",
+      "url": "http://localhost:3000",
+      "productContext": "Short description of what this product is, what it sells, and what promise the page should make.",
+      "audience": "The customer segment this surface is meant to convince or support.",
+      "requiredText": ["Dashboard"],
+      "interactions": [
+        {
+          "kind": "click",
+          "selector": "text=Dashboard"
+        }
+      ]
+    }
+  ],
+  "checks": {
+    "viewports": [
+      {
+        "name": "desktop",
+        "width": 1440,
+        "height": 1000
+      },
+      {
+        "name": "mobile",
+        "width": 390,
+        "height": 844,
+        "isMobile": true
+      }
+    ],
+    "minTapTargetSize": 32,
+    "maxConsoleErrors": 0,
+    "maxFailedRequests": 0,
+    "maxSafeInteractions": 1,
+    "maxJourneySeeds": 1,
+    "maxJourneySteps": 1,
+    "maxHoverCandidates": 1,
+    "maxMenuToggles": 1,
+    "maxVisualScrollScreenshots": 8
+  },
+  "llm": {
+    "enabled": false,
+    "provider": "openai",
+    "apiKeyEnv": "OPENAI_API_KEY"
+  },
+  "learning": {
+    "enabled": true,
+    "autoPromoteExplicit": true
+  }
+}

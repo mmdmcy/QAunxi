@@ -1,0 +1,355 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>QAunxi — Trace Inspector</title>
+<style>
+:root{--bg:#0b0f14;--panel:#121821;--panel2:#0e131b;--border:#243040;--text:#e6edf3;--muted:#8b98a9;--red:#f85149;--amber:#e3b341;--green:#3fb950;--blue:#58a6ff;--purple:#bc8cff}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--bg);color:var(--text);font:13.5px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
+.topbar{position:sticky;top:0;z-index:20;background:rgba(11,15,20,.94);backdrop-filter:blur(8px);border-bottom:1px solid var(--border);padding:10px 18px;display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+.brand{font-weight:800;font-size:15px;letter-spacing:-.01em;display:flex;align-items:center;gap:8px}
+.brand .dot{width:9px;height:9px;border-radius:50%;background:var(--blue)}
+select,input,button{background:var(--panel);color:var(--text);border:1px solid var(--border);border-radius:7px;padding:6px 10px;font:inherit}
+select{max-width:440px;min-width:260px}
+input[type=search]{min-width:180px}
+button{cursor:pointer}
+button:hover{border-color:var(--blue)}
+button.primary{background:#15304d;border-color:#2b5d94;color:#a5d6ff;font-weight:600}
+.pill{display:inline-flex;align-items:center;gap:5px;padding:3px 9px;border-radius:99px;font-size:11.5px;font-weight:700;text-transform:uppercase;border:1px solid transparent}
+.pill.pass,.pill.good{background:#0f2e19;color:#56d364;border-color:#1f6f37}
+.pill.fail,.pill.high,.pill.regressed{background:#3d0f0f;color:#ff7b72;border-color:#822626}
+.pill.medium,.pill.drifted{background:#362400;color:#e3b341;border-color:#7d5400}
+.pill.low{background:#0d274f;color:#79c0ff;border-color:#1f4f94}
+.wrap{max-width:1440px;margin:0 auto;padding:14px 18px 32px;display:grid;gap:12px}
+.card{background:var(--panel);border:1px solid var(--border);border-radius:10px;padding:12px 14px}
+.card h2{margin:0 0 8px;font-size:13.5px;font-weight:700;display:flex;justify-content:space-between;align-items:center}
+.kpis{display:grid;grid-template-columns:repeat(8,minmax(100px,1fr));gap:9px}
+@media(max-width:1100px){.kpis{grid-template-columns:repeat(4,1fr)}}
+.kpi{background:var(--panel2);border:1px solid var(--border);border-radius:8px;padding:9px 10px}
+.kpi .lbl{font-size:10.5px;text-transform:uppercase;letter-spacing:.05em;color:var(--muted)}
+.kpi .val{font-size:20px;font-weight:800;margin-top:2px;font-variant-numeric:tabular-nums}
+.kpi .sub{font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+@media(max-width:960px){.grid2{grid-template-columns:1fr}}
+.finding{border-left:3px solid var(--border);background:var(--panel2);border-radius:6px;padding:9px 11px;margin-bottom:8px}
+.finding.high{border-color:var(--red)}
+.finding.medium{border-color:var(--amber)}
+.finding.low{border-color:var(--blue)}
+.finding.good{border-color:var(--green)}
+.finding .row{display:flex;justify-content:space-between;align-items:center;gap:8px}
+.finding .meta{font-size:11.5px;color:var(--muted);margin-top:3px}
+.finding .fix{font-size:12px;color:#8cc8ff;margin-top:3px}
+.muted{color:var(--muted)}
+svg{width:100%;height:auto;display:block}
+.legend{display:flex;gap:14px;font-size:11.5px;color:var(--muted);flex-wrap:wrap}
+.legend span{display:inline-flex;align-items:center;gap:5px}
+.sw{width:10px;height:10px;border-radius:2px;display:inline-block}
+.filters{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px}
+.fbtn{padding:4px 9px;font-size:11.5px;border-radius:99px;background:var(--panel2)}
+.fbtn.active{background:#15304d;border-color:#58a6ff;color:#e6edf3;font-weight:700}
+.steps{max-height:520px;overflow:auto;display:grid;gap:6px;padding-right:4px}
+.step{background:var(--panel2);border:1px solid var(--border);border-radius:7px;padding:8px 10px;transition:border-color .15s}
+.step.flash{border-color:var(--purple);box-shadow:0 0 0 1px var(--purple)}
+.step.err{border-left:3px solid var(--red)}
+.step.comp{border-left:3px solid var(--purple)}
+.step .hdr{display:flex;justify-content:space-between;font-size:11.5px;color:var(--muted);gap:8px;flex-wrap:wrap}
+.step pre{margin:5px 0 0;white-space:pre-wrap;word-break:break-word;font:11.8px/1.4 ui-monospace,SFMono-Regular,Menlo,monospace;color:#cdd6e0;max-height:220px;overflow:auto}
+table{width:100%;border-collapse:collapse;font-size:12px}
+th,td{padding:6px 8px;border-bottom:1px solid var(--border);text-align:left;font-variant-numeric:tabular-nums}
+th{color:var(--muted);font-weight:600;font-size:11px;text-transform:uppercase}
+.bar{height:7px;background:#1e2937;border-radius:99px;overflow:hidden;min-width:60px}
+.bar>i{display:block;height:100%;background:var(--blue)}
+.toast{position:fixed;bottom:16px;right:16px;background:#15304d;border:1px solid var(--blue);color:#fff;padding:8px 12px;border-radius:8px;font-size:12.5px;display:none}
+</style>
+</head>
+<body>
+<header class="topbar">
+  <div class="brand"><span class="dot"></span>QAunxi Trace</div>
+  <select id="sessionSel" aria-label="Select session"></select>
+  <select id="provFilter" style="min-width:125px" aria-label="Filter provider">
+    <option value="all">All providers</option>
+    <option value="antigravity">Antigravity</option>
+    <option value="codex">Codex</option>
+    <option value="claude">Claude Code</option>
+  </select>
+  <label style="font-size:12px;color:var(--muted);display:flex;align-items:center;gap:5px"><input type="checkbox" id="showSub"> Subagents</label>
+  <input type="search" id="searchBox" placeholder="Search steps or detectors...">
+  <span id="verifyBadge" class="pill pass" style="margin-left:auto">Playbook: —</span>
+</header>
+
+<main class="wrap">
+  <section class="kpis" id="kpiStrip"></section>
+
+  <section class="card">
+    <h2>
+      <span>Context, Thinking &amp; Event Timeline (click any marker to jump to step)</span>
+      <span class="legend">
+        <span><i class="sw" style="background:#58a6ff"></i>Context tokens</span>
+        <span><i class="sw" style="background:#e3b341"></i>200k rot / Tool error</span>
+        <span><i class="sw" style="background:#bc8cff"></i>Compaction</span>
+        <span><i class="sw" style="background:#f85149"></i>Frustration</span>
+        <span><i class="sw" style="background:#3fb950"></i>Praise</span>
+      </span>
+    </h2>
+    <div id="timelineBox"></div>
+  </section>
+
+  <section class="grid2">
+    <div class="card"><h2><span>Failures &amp; Root Causes</span><span class="muted" id="failCount"></span></h2><div id="failBox"></div></div>
+    <div class="card"><h2><span>Keepers (What Works Well)</span><span class="muted" id="keepCount"></span></h2><div id="keepBox"></div></div>
+  </section>
+
+  <section class="grid2">
+    <div class="card">
+      <h2><span>Model &amp; Effort Comparison</span><span class="muted">all scanned sessions</span></h2>
+      <div id="compareBox"></div>
+    </div>
+    <div class="card">
+      <h2><span>Playbook Regression &amp; Retention Board</span><span class="muted" id="pbCount"></span></h2>
+      <div id="pbBox"></div>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2><span>Forensic Step Stream</span><span class="muted" id="stepCount"></span></h2>
+    <div class="filters" id="stepFilters"></div>
+    <div class="steps" id="stepBox"></div>
+  </section>
+</main>
+<div class="toast" id="toast"></div>
+
+<script>
+let SESSIONS = [], CUR = null, PLAYBOOK = {cases:[]}, COMPARE = null, STEP_FILTER = 'all';
+const $ = id => document.getElementById(id);
+const esc = s => String(s??'').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const fmtK = n => n>=1e6?(n/1e6).toFixed(2)+'M':n>=1e3?(n/1e3).toFixed(1)+'k':String(n||0);
+function toast(msg){const t=$('toast');t.textContent=msg;t.style.display='block';clearTimeout(t._tm);t._tm=setTimeout(()=>t.style.display='none',2200);}
+
+async function api(url, opts){
+  const r = await fetch(url, opts);
+  const d = await r.json();
+  if(!r.ok) throw new Error(d.error || ('HTTP '+r.status));
+  return d;
+}
+
+async function init(){
+  const [sRes, cRes, pRes] = await Promise.all([
+    api('/api/sessions'), api('/api/compare'), api('/api/playbook')
+  ]);
+  SESSIONS = sRes.sessions || [];
+  COMPARE = cRes;
+  PLAYBOOK = pRes;
+  renderCompare();
+  populateSessions();
+  if($('sessionSel').value) await loadSession($('sessionSel').value);
+}
+
+function populateSessions(){
+  const prov = $('provFilter').value;
+  const sub = $('showSub').checked;
+  const sel = $('sessionSel');
+  const prev = sel.value;
+  const filtered = SESSIONS.filter(s => (prov==='all'||s.provider===prov) && (sub||!s.is_subagent));
+  sel.innerHTML = filtered.map(s => `<option value="${esc(s.id)}">[${esc(s.provider)}] ${s.grade||'?'} ${s.health_score||0} · ${esc(s.id.slice(0,8))} · ${esc((s.title||'').slice(0,48))}</option>`).join('');
+  if(filtered.some(s=>s.id===prev)) sel.value = prev;
+  else if(filtered.length) sel.value = filtered[0].id;
+}
+
+async function loadSession(id){
+  CUR = await api('/api/analyze?id=' + encodeURIComponent(id));
+  renderAll();
+}
+
+function renderAll(){
+  if(!CUR) return;
+  const r = CUR.report, m = r.metrics, vr = CUR.verify;
+  const vb = $('verifyBadge');
+  if((PLAYBOOK.cases||[]).length === 0){ vb.className='pill low'; vb.textContent='Playbook: empty'; }
+  else if(vr.clean){ vb.className='pill pass'; vb.textContent=`Playbook: PASS (${vr.passed})`; }
+  else { vb.className='pill fail'; vb.textContent=`Playbook: ${vr.regressed} regressed · ${vr.drifted} drifted`; }
+
+  const hCol = r.health_score>=80?'#3fb950':r.health_score>=60?'#e3b341':'#f85149';
+  $('kpiStrip').innerHTML = [
+    ['Health', `${r.health_score} (${r.grade})`, `${(r.failures||[]).length}F · ${(r.keepers||[]).length}K`, hCol],
+    ['Model', (r.primary_model||'unknown').replace('gemini-',''), `${r.provider} · ${r.model_switches} sw`, '#a5d6ff'],
+    ['Peak Context', fmtK(m.max_context_tokens), `${m.total_steps} steps / ${m.user_turns} turns`, m.max_context_tokens>=200000?'#e3b341':'#e6edf3'],
+    ['Compactions', String(m.compaction_count), m.compaction_count?'history dropped':'none', m.compaction_count?'#f85149':'#3fb950'],
+    ['Thinking %', (m.thinking_coverage*100).toFixed(0)+'%', `${m.thinking_steps}/${m.assistant_steps} · avg ${m.avg_thinking_chars}ch`, m.thinking_coverage<0.5?'#e3b341':'#3fb950'],
+    ['Cache Hit', (m.cache_hit_ratio*100).toFixed(1)+'%', `avg out ${m.avg_output_tokens} tok`, m.cache_hit_ratio<0.6?'#e3b341':'#3fb950'],
+    ['Tools / Err', `${m.tool_call_count} / ${m.tool_error_count}`, `${m.duplicate_reads} dup reads`, m.tool_error_count>2?'#f85149':'#e6edf3'],
+    ['Signals', `${m.frustration_turns} fr / ${m.praise_turns} pr`, `${m.subagent_calls} subagents`, m.frustration_turns?'#f85149':'#3fb950'],
+  ].map(([l,v,s,c])=>`<div class="kpi"><div class="lbl">${esc(l)}</div><div class="val" style="color:${c};font-size:${v.length>12?'13px':'20px'};white-space:nowrap;overflow:hidden;text-overflow:ellipsis" title="${esc(v)}">${esc(v)}</div><div class="sub">${esc(s)}</div></div>`).join('');
+
+  renderTimeline(r);
+  renderFindings(r);
+  renderPlaybook(vr);
+  renderStepFilters();
+  renderSteps();
+}
+
+function renderTimeline(r){
+  const tl = r.timeline || [];
+  if(!tl.length){ $('timelineBox').innerHTML='<div class="muted">No token telemetry in this trace.</div>'; return; }
+  const W=1360,H=200,P=44, maxC=Math.max(220000,...tl.map(p=>p.context_tokens||0));
+  const x = i => P + (i/Math.max(1,tl.length-1))*(W-P*2);
+  const y = v => H-P - (v/maxC)*(H-P*2);
+  let lastCtx = 0;
+  const curvePts = [];
+  let marks='';
+  tl.forEach((p,i)=>{
+    if(p.context_tokens>0){
+      lastCtx = p.context_tokens;
+      curvePts.push([x(i), y(p.context_tokens)]);
+    }
+    const cx=x(i).toFixed(1), cy=y(lastCtx).toFixed(1);
+    if(p.is_compaction) marks+=`<line x1="${cx}" y1="${P}" x2="${cx}" y2="${H-P}" stroke="#bc8cff" stroke-dasharray="4 3" stroke-width="1.8" style="cursor:pointer" onclick="jumpStep(${p.step_index})"><title>Compaction @ step ${p.step_index}</title></line>`;
+    if(p.is_frustration) marks+=`<circle cx="${cx}" cy="${cy}" r="5.5" fill="#f85149" stroke="#0b0f14" stroke-width="1.2" style="cursor:pointer" onclick="jumpStep(${p.step_index})"><title>Frustration @ step ${p.step_index}</title></circle>`;
+    else if(p.is_praise) marks+=`<circle cx="${cx}" cy="${cy}" r="4.5" fill="#3fb950" style="cursor:pointer" onclick="jumpStep(${p.step_index})"><title>Praise @ step ${p.step_index}</title></circle>`;
+    else if(p.is_error) marks+=`<circle cx="${cx}" cy="${cy}" r="3.8" fill="#e3b341" style="cursor:pointer" onclick="jumpStep(${p.step_index})"><title>Tool error @ step ${p.step_index}</title></circle>`;
+  });
+  const line = curvePts.map(([px,py])=>px.toFixed(1)+','+py.toFixed(1)).join(' ');
+  const area = curvePts.length ? `${curvePts[0][0].toFixed(1)},${H-P} ${line} ${curvePts[curvePts.length-1][0].toFixed(1)},${H-P}` : '';
+  const y200 = y(200000);
+  $('timelineBox').innerHTML = `<svg viewBox="0 0 ${W} ${H}">
+    <rect width="${W}" height="${H}" rx="8" fill="#0e131b"/>
+    <line x1="${P}" y1="${y200}" x2="${W-P}" y2="${y200}" stroke="#e3b341" stroke-dasharray="5 4" stroke-width="1"/>
+    <text x="${W-P-4}" y="${y200-5}" text-anchor="end" fill="#e3b341" font-size="11">200k rot zone</text>
+    ${area?`<polygon points="${area}" fill="#58a6ff" fill-opacity="0.12"/>`:''}
+    ${line?`<polyline points="${line}" fill="none" stroke="#58a6ff" stroke-width="2.2"/>`:''}
+    ${marks}
+    <text x="${P}" y="${H-12}" fill="#8b98a9" font-size="11">step ${tl[0].step_index}</text>
+    <text x="${W-P}" y="${H-12}" text-anchor="end" fill="#8b98a9" font-size="11">step ${tl[tl.length-1].step_index}</text>
+    <text x="${P-6}" y="${P+4}" text-anchor="end" fill="#8b98a9" font-size="11">${fmtK(maxC)}</text>
+    <text x="${P-6}" y="${H-P+4}" text-anchor="end" fill="#8b98a9" font-size="11">0</text>
+  </svg>`;
+}
+
+function renderFindings(r){
+  const q = ($('searchBox').value||'').toLowerCase();
+  const fs = (r.failures||[]).filter(f=>!q||JSON.stringify(f).toLowerCase().includes(q));
+  const ks = (r.keepers||[]).filter(k=>!q||JSON.stringify(k).toLowerCase().includes(q));
+  $('failCount').textContent = `${fs.length} shown`;
+  $('keepCount').textContent = `${ks.length} shown`;
+  $('failBox').innerHTML = fs.map(f=>`<div class="finding ${f.severity}">
+    <div class="row">
+      <div><span class="pill ${f.severity}">${esc(f.severity)}</span> <strong>${esc(f.title)}</strong></div>
+      <div style="display:flex;gap:5px">
+        <button onclick="jumpStep(${f.step_index})">step ${f.step_index}</button>
+        <button class="primary" onclick='pinCase(${JSON.stringify({id:f.id,kind:"failure",title:f.title,detector_id:f.id,origin_session:r.session_id,origin_step:f.step_index,root_cause:f.mechanism,mechanism_fix:f.suggested_fix})})'>Pin</button>
+      </div>
+    </div>
+    <div style="margin-top:4px">${esc(f.evidence)}</div>
+    <div class="meta">Why: ${esc(f.mechanism)}</div>
+    <div class="fix">Fix: ${esc(f.suggested_fix)}</div>
+  </div>`).join('') || '<div class="muted">No failures matched.</div>';
+
+  $('keepBox').innerHTML = ks.map(k=>`<div class="finding good">
+    <div class="row">
+      <div><span class="pill good">KEEP</span> <strong>${esc(k.title)}</strong></div>
+      <button class="primary" onclick='pinCase(${JSON.stringify({id:"keep-"+k.id,kind:"keeper",title:k.title,detector_id:k.id,origin_session:r.session_id,root_cause:k.mechanism})})'>Pin</button>
+    </div>
+    <div style="margin-top:4px">${esc(k.evidence)}</div>
+    <div class="meta">Why: ${esc(k.mechanism)}</div>
+  </div>`).join('') || '<div class="muted">No keepers matched.</div>';
+}
+
+function renderCompare(){
+  const ms = (COMPARE&&COMPARE.models)||[];
+  if(!ms.length){ $('compareBox').innerHTML='<div class="muted">No models found.</div>'; return; }
+  $('compareBox').innerHTML = `<table><thead><tr><th>Model</th><th>Sess</th><th>Steps</th><th>Health</th><th>Cache</th><th>Think%</th><th>Comp</th><th>Frust</th></tr></thead><tbody>` +
+    ms.slice(0,10).map(m=>`<tr>
+      <td><code>${esc(m.model)}</code></td>
+      <td>${m.sessions}</td>
+      <td>${m.assistant_steps}</td>
+      <td><div style="display:flex;align-items:center;gap:6px"><span>${m.avg_health_score.toFixed(0)}</span><div class="bar"><i style="width:${m.avg_health_score}%;background:${m.avg_health_score>=80?'#3fb950':m.avg_health_score>=60?'#e3b341':'#f85149'}"></i></div></div></td>
+      <td>${(m.avg_cache_hit_ratio*100).toFixed(0)}%</td>
+      <td>${(m.avg_thinking_coverage*100).toFixed(0)}%</td>
+      <td>${m.total_compactions}</td>
+      <td>${m.total_frustrations}</td>
+    </tr>`).join('') + `</tbody></table>` +
+    ((COMPARE.recommendations||[]).length?`<div class="muted" style="margin-top:8px;font-size:11.5px">${COMPARE.recommendations.map(x=>'• '+esc(x)).join('<br>')}</div>`:'');
+}
+
+function renderPlaybook(vr){
+  const cases = (PLAYBOOK&&PLAYBOOK.cases)||[];
+  $('pbCount').textContent = `${cases.length} pinned`;
+  if(!cases.length){ $('pbBox').innerHTML='<div class="muted">Click "Pin" on any Failure or Keeper above to guard against regressions and drift.</div>'; return; }
+  const resMap = {};
+  (vr&&vr.results||[]).forEach(x=>resMap[x.case_id]=x);
+  $('pbBox').innerHTML = `<table><thead><tr><th>Case</th><th>Kind</th><th>Status</th><th></th></tr></thead><tbody>` +
+    cases.map(c=>{
+      const rs = resMap[c.id];
+      const st = rs ? rs.status : '—';
+      const cls = st==='PASS'?'pass':st==='REGRESSED'?'regressed':st==='DRIFTED'?'drifted':'low';
+      return `<tr>
+        <td><strong>${esc(c.id)}</strong><div class="muted" style="font-size:11px">${esc(rs?rs.reason:c.title)}</div></td>
+        <td>${esc(c.kind)}</td>
+        <td><span class="pill ${cls}">${esc(st)}</span></td>
+        <td><button onclick="unpinCase('${esc(c.id)}')">Remove</button></td>
+      </tr>`;
+    }).join('') + `</tbody></table>`;
+}
+
+function renderStepFilters(){
+  const defs = [['all','All'],['user','User'],['error','Tool Errors'],['compaction','Compactions'],['zerothink','Zero-Thinking'],['tools','Tool Calls']];
+  $('stepFilters').innerHTML = defs.map(([k,l])=>`<button class="fbtn ${STEP_FILTER===k?'active':''}" onclick="STEP_FILTER='${k}';renderStepFilters();renderSteps()">${l}</button>`).join('');
+}
+
+function renderSteps(){
+  if(!CUR) return;
+  const q = ($('searchBox').value||'').toLowerCase();
+  const steps = (CUR.steps||[]).filter(s=>{
+    if(STEP_FILTER==='user' && s.source!=='user') return false;
+    if(STEP_FILTER==='error' && !s.is_error) return false;
+    if(STEP_FILTER==='compaction' && !s.is_checkpoint) return false;
+    if(STEP_FILTER==='zerothink' && !(s.source==='assistant' && !s.thinking_chars)) return false;
+    if(STEP_FILTER==='tools' && !(s.tool_calls&&s.tool_calls.length)) return false;
+    if(q && !JSON.stringify(s).toLowerCase().includes(q)) return false;
+    return true;
+  });
+  $('stepCount').textContent = `${steps.length} of ${(CUR.steps||[]).length} loaded steps`;
+  $('stepBox').innerHTML = steps.slice(0,250).map(s=>{
+    const tools = (s.tool_calls||[]).map(t=>t.name+(t.path?' '+t.path:t.command?' '+t.command.slice(0,60):'')).join(' · ');
+    return `<div class="step ${s.is_error?'err':''} ${s.is_checkpoint?'comp':''}" id="step-${s.index}">
+      <div class="hdr">
+        <span><strong>#${s.index}</strong> ${esc(s.source)} ${s.model?`<code>${esc(s.model)}</code>`:''} ${s.is_error?'<span class="pill high">ERR</span>':''} ${s.is_checkpoint?'<span class="pill medium">COMPACT</span>':''}</span>
+        <span>ctx ${fmtK(s.context_tokens)} · out ${s.output_tokens||0} · think ${s.thinking_chars||0}ch</span>
+      </div>
+      ${tools?`<div class="muted" style="font-size:11.5px;margin-top:2px">tools: ${esc(tools)}</div>`:''}
+      ${s.thinking?`<details style="margin-top:4px"><summary class="muted" style="cursor:pointer;font-size:11.5px">thinking (${s.thinking_chars} chars)</summary><pre>${esc(s.thinking)}</pre></details>`:''}
+      ${s.text?`<pre>${esc(s.text)}</pre>`:''}
+    </div>`;
+  }).join('') || '<div class="muted">No steps match this filter.</div>';
+}
+
+window.jumpStep = function(idx){
+  STEP_FILTER = 'all';
+  renderStepFilters();
+  renderSteps();
+  const el = $('step-'+idx);
+  if(el){ el.scrollIntoView({behavior:'smooth',block:'center'}); el.classList.add('flash'); setTimeout(()=>el.classList.remove('flash'),1800); }
+};
+
+window.pinCase = async function(c){
+  PLAYBOOK = await api('/api/playbook/pin',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(c)});
+  await loadSession(CUR.report.session_id);
+  toast('Pinned '+c.id+' to playbook');
+};
+
+window.unpinCase = async function(id){
+  PLAYBOOK = await api('/api/playbook/'+encodeURIComponent(id),{method:'DELETE'});
+  await loadSession(CUR.report.session_id);
+  toast('Removed '+id);
+};
+
+$('sessionSel').addEventListener('change', e => loadSession(e.target.value));
+$('provFilter').addEventListener('change', () => { populateSessions(); if($('sessionSel').value) loadSession($('sessionSel').value); });
+$('showSub').addEventListener('change', () => { populateSessions(); if($('sessionSel').value) loadSession($('sessionSel').value); });
+$('searchBox').addEventListener('input', () => { if(CUR){ renderFindings(CUR.report); renderSteps(); } });
+
+init().catch(e => { document.body.insertAdjacentHTML('afterbegin', `<div class="card" style="margin:14px;border-color:#f85149">Failed to load: ${esc(e.message)}</div>`); });
+</script>
+</body>
+</html>
