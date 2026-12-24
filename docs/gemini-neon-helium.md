@@ -1,20 +1,21 @@
 # Gemini 4 Neon and Gemini Helium Architecture Guide
 
-This document summarizes the published specifications, reasoning defaults, benchmark positioning, and harness behaviors of the Gemini 4 / Gemini Helium model lineup inside Google Antigravity, based on official documentation read on 2026-12-22.
+This document summarizes the published specifications, reasoning defaults, benchmark positioning, and harness behaviors of the Gemini 4 / Gemini Helium model lineup inside Google Antigravity, based on official documentation read on 2026-12-22 and re-synced on 2026-12-24 (23:57 UTC).
 
 ## Lineup overview
 
 | Model | Release date | Primary role | Thinking levels | Default in Antigravity | Context window (Antigravity) |
 |---|---|---|---|---|---|
 | Gemini 4 Carbon | Nov 2026 | Deepest long-horizon planning | `low`, `medium`, `high` | `medium` (or planner default) | Up to 512k |
-| Gemini 4 Neon | 2026-11-18 | Frontier daily coding & reasoning | `low`, `medium`, `high`, `xhigh` (`Extra`) | **`medium`** | Up to 512k |
+| Gemini 4 Neon | 2026-11-18 | Frontier daily coding & reasoning | `low`, `medium`, `high`, `xhigh` (`Extra`) | **`high`** (formerly `medium` in earlier CLI builds) | Up to 512k |
 | Gemini 4 Hydrogen | 2026-11-12 | Fast execution & everyday edits | `low`, `medium`, `high`, `xhigh` (`Extra`) | `medium` / `high` | Up to 512k |
 | Gemini Helium | 2026-12-18 | High-efficiency execution & parallel subagents | `low`, `medium`, `high`, `xhigh` (`Extra`) | **`high`** | Up to 512k |
 
 Sources:
-- Choose a model [https://antigravity.google/docs/models.md, read 2026-12-22, dump fetchedwebpages/llm-debugging/2026-12-22-antigravity-google-docs-models-md.txt]
+- Choose a model [https://antigravity.google/docs/models.md, read 2026-12-22, dump fetchedwebpages/llm-debugging/2026-12-22-antigravity-google-docs-models-md.txt; re-read 2026-12-24 23:57 UTC, dump fetchedwebpages/antigravity/2026-12-24-antigravity-google-docs-models-md.txt]
+- CLI reference [https://antigravity.google/docs/cli/reference.md, read 2026-12-24 23:57 UTC, dump fetchedwebpages/antigravity/2026-12-24-antigravity-google-docs-cli-reference-md.txt]
 - Effort command [https://antigravity.google/docs/cli/commands/effort.md, read 2026-12-22, dump fetchedwebpages/llm-debugging/2026-12-22-antigravity-google-docs-cli-commands-effort-md.txt]
-- Releases JSON [https://antigravity.google/api/releases.json, read 2026-12-22, dump fetchedwebpages/llm-debugging/2026-12-22-antigravity-google-api-releases-json.txt]
+- Releases JSON [https://antigravity.google/api/releases.json, read 2026-12-22, dump fetchedwebpages/llm-debugging/2026-12-22-antigravity-google-api-releases-json.txt; re-read 2026-12-24 23:57 UTC, dump fetchedwebpages/antigravity/2026-12-24-antigravity-google-api-releases-json.txt]
 
 ## Gemini 4 Neon (`gemini-4-neon`)
 
@@ -29,7 +30,7 @@ Published benchmark and efficiency figures:
 
 ### The Antigravity default-effort trap
 
-Antigravity sets **Gemini Neon's default thinking level to `Medium`**, whereas the model's benchmark headline scores are reported at `High` and `Extra High` (`xhigh`) [https://antigravity.google/docs/models.md, read 2026-12-22, dump fetchedwebpages/llm-debugging/2026-12-22-antigravity-google-docs-models-md.txt]. In multi-step debugging and UI sessions, `gemini-4-neon-medium` frequently skips summarized thinking and collapses hidden reasoning tokens on follow-up and closing turns, leading to:
+Current Antigravity documentation sets **Gemini Neon's default thinking level to `High`** (alongside Gemini Helium's `High` default) [https://antigravity.google/docs/models.md, read 2026-12-24 23:57 UTC, dump fetchedwebpages/antigravity/2026-12-24-antigravity-google-docs-models-md.txt]. However, **earlier CLI builds defaulted Gemini Neon to `Medium`**, which affected historical traces and sessions explicitly switched to `Medium`. In multi-step debugging and UI sessions, `gemini-4-neon-medium` frequently skips summarized thinking and collapses hidden reasoning tokens on follow-up and closing turns, leading to:
 
 - Post-tool "false-done" delivery turns that emit confident summaries straight from surface priors right after exit code `0`, skipping constraint checks until user pushback triggers a sudden spike in reasoning depth.
 - Missed negative constraints after user pushback.
@@ -55,7 +56,7 @@ Published benchmark and efficiency figures:
 - **Coding turn speed:** Up to **2x faster** at `xhigh` in internal coding tests.
 - **SWE-sweep (Antigravity CLI parallel subagents):** 18.9% at `xhigh` (up from Hydrogen's 13.5%).
 - **Repository discipline:** **54% fewer repeat file reads** in live internal coding tests, and improved flagging of unverified assumptions before editing.
-- **Default effort in Antigravity:** **`High`**, preventing the zero-thinking drop seen with Neon's `Medium` default.
+- **Default effort in Antigravity:** **`High`**, preventing the zero-thinking drop seen with earlier CLI builds' Neon `Medium` default.
 
 ## Orchestrator (planner + executor pairing)
 
@@ -83,6 +84,12 @@ To keep attribution and gating accurate:
 - **Active-turn Stop gating:** `qaunxi hook antigravity` evaluates `DetectActiveStopViolations` against the most recent edit/code-edit rather than stale resolved turn-1 edits, and ignores scratch/temp paths (`/tmp/`, `/var/tmp/`, `/scratch/`, `*.tmp`) for documentation checks.
 - **Per-step loop-safe markers:** Blocking Stop markers are keyed by session, detector ID, and step index (`<session>__<detector>__step<N>`), so a retried step never loops while a later turn's new violation is still caught.
 - **Stepped context-rot guard:** Fires once at each crossed threshold — `180k`, `260k`, and `340k` tokens (keys `context-guard-180k`, `context-guard-260k`, `context-guard-340k`). When a session jumps straight past multiple thresholds (for example to `350k`), only the highest un-marked threshold fires and lower crossed thresholds are marked immediately. Each guard asks the agent to wrap up, record unfinished items in open items/changelog, and provide one paste-ready restart sentence for a fresh session.
+
+### CLI controls and async verification updates
+
+- **Custom Orchestrator overrides (`settings.json` `orchestrator`):** On Antigravity CLI `v1.5.28+` (and App `v2.40.0+`), custom `planner` and `executor` overrides persist under the `orchestrator` object in `~/.gemini/antigravity-cli/settings.json` and can be chosen via `/model` [https://antigravity.google/docs/cli/reference.md, read 2026-12-24 23:57 UTC, dump fetchedwebpages/antigravity/2026-12-24-antigravity-google-docs-cli-reference-md.txt; https://antigravity.google/docs/models.md, read 2026-12-24 23:57 UTC, dump fetchedwebpages/antigravity/2026-12-24-antigravity-google-docs-models-md.txt].
+- **`Usage Indicators` and `/thinking`:** `/config` exposes opt-in `Usage Indicators` (`usageIndicators`: `"context"` showing rounded `ctx %` aligned to the auto-compaction ceiling, `"quota"` for active model quota, and `"reset"` for reset time), previewed live on toggle in CLI `v1.5.30` [https://antigravity.google/api/releases.json, read 2026-12-24 23:57 UTC, dump fetchedwebpages/antigravity/2026-12-24-antigravity-google-api-releases-json.txt]. `/thinking [on|off]` persists `showThinking` in `settings.json` to keep streamed reasoning expanded in the transcript.
+- **Async background verification tracking:** Both offline trace analysis (`scanVerification`) and live Stop gating (`DetectActiveStopViolations`) track verification commands that move into background tasks (`Tool is running as a background task with task id: <id>`). A later `system` (`SYSTEM_MESSAGE`) completion (`Task id "<id>" finished with result:` or `sender=<id>`) clears `verification-theater` only when it contains `Command exited with code 0` (case-insensitive), contains no `was canceled`, `exit status`, or non-zero exit marker, and matches the **current** latest edit rather than a stale earlier edit.
 
 ## Recommended model and effort routing matrix
 
