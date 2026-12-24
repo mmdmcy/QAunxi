@@ -106,10 +106,14 @@ qaunxi trace ui --addr 127.0.0.1:8787
 ```
 
 Wire `qaunxi hook antigravity` for `SessionStart` (warns on `-low`/`-medium`
-default models) and `Stop` (one-shot gate on `verification-theater`,
-`negative-constraint-violation`, `unbacked-command-handoff`,
-`undocumented-behavior-change` when pinned, and context >= 180k tokens). Key
-rules learned from traces:
+default models) and `Stop` (active-turn gate with per-step marker re-arming on
+`verification-theater`, `negative-constraint-violation`,
+`unbacked-command-handoff`, and `undocumented-behavior-change` when pinned,
+ignoring `/tmp` and scratch paths; stepped context-rot guards at 180k, 260k,
+and 340k tokens or after compaction). `qaunxi trace compare` groups mixed
+planner/executor sessions as `orchestrator(<planner>+<executor>)`. The native
+binary stores `playbook.json` and `hook-state/` under `$QAUNXI_STATE_DIR`
+(default `~/.qaunxi`). Key rules learned from traces:
 
 - Prefer Orchestrator (High planner + High executor) or explicit High/xhigh
   effort over `medium` defaults for multi-step work.

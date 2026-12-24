@@ -56,7 +56,7 @@
 Antigravity supports `SessionStart` and `Stop` hooks in `~/.gemini/config/hooks.json` [https://antigravity.google/docs/hooks.md, read 2026-12-23, dump fetchedwebpages/llm-debugging/2026-12-23-antigravity-google-docs-hooks-md.txt]. Wire `qaunxi hook antigravity` to enforce lessons automatically:
 
 - **`SessionStart`:** warns when a session starts on a `-low` or `-medium` effort model so complex work switches to Orchestrator or `High`/`xhigh` early.
-- **`Stop`:** runs a one-shot loop-safe check on the live transcript for `verification-theater`, `negative-constraint-violation`, and `unbacked-command-handoff`, and warns once when peak context reaches 180k tokens or after compaction.
+- **`Stop`:** runs a loop-safe check on the live transcript for active unresolved `verification-theater`, `negative-constraint-violation`, `unbacked-command-handoff`, and `undocumented-behavior-change` (when pinned, skipping `/tmp` and scratch paths), keying markers per step so a later turn's new violation still fires. Context-rot guards step at 180k, 260k, and 340k tokens (or after compaction), firing only the highest un-marked crossed threshold so a jump past multiple levels warns once.
 
 Both handlers fail open with valid JSON (exit `0`) and skip subagent stops (`conversationId != rootConversationId`).
 

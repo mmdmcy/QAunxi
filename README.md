@@ -93,9 +93,10 @@ qaunxi trace experiment score runs.json
 qaunxi trace ui --addr 127.0.0.1:8787
 
 # 8. Fail-open SessionStart / Stop hook handler (stdin JSON -> stdout JSON)
-#    Stop gate checks verification-theater, negative-constraint-violation,
-#    unbacked-command-handoff, undocumented-behavior-change (when pinned),
-#    and >=180k context / compaction.
+#    Stop gate checks active unresolved violations with per-step marker
+#    re-arming (verification-theater, negative-constraint-violation,
+#    unbacked-command-handoff, undocumented-behavior-change excluding
+#    /tmp and scratch paths) and stepped 180k/260k/340k context guards.
 qaunxi hook antigravity
 qaunxi hook claude
 qaunxi hook codex
@@ -149,7 +150,7 @@ QAunxi starts Chromium with its sandbox on (Playwright leaves it off unless aske
 
 [`skills/qaunxi/SKILL.md`](skills/qaunxi/SKILL.md) is an [Agent Skill](https://agentskills.io): it tells any coding agent (Codex, Claude Code, OpenCode, Pi, Cursor, ...) when to run QAunxi, which command fits, and how to read `report.json`. Link the folder into your agent's skills folder, for example `ln -s "$PWD/skills/qaunxi" ~/.codex/skills/qaunxi` or `~/.claude/skills/qaunxi`.
 
-Reports are opt-in. Add `--report` to write under QAunxi's package-local `.qaunxi/runs/`, or pass `--out <dir>` to choose a report directory. All of QAunxi's own state (reports, memory, Codex history) lives in `.qaunxi/` in the package; the `QAUNXI_STATE_DIR` environment variable names another folder for it, as the tests do so they never share the folder the hooks' real runs write into. A report holds:
+Reports are opt-in. Add `--report` to write under QAunxi's package-local `.qaunxi/runs/`, or pass `--out <dir>` to choose a report directory. The native Go trace/hook commands default to `~/.qaunxi` (override with `QAUNXI_STATE_DIR`); the optional TypeScript CLI keeps reports, memory, and Codex history in `.qaunxi/` in the package unless `QAUNXI_STATE_DIR` points elsewhere, as the tests do so they never share the folder the hooks' real runs write into. A report holds:
 
 - `report.json` for machines
 - `report.md` for humans
