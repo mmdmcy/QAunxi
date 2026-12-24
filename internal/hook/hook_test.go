@@ -319,6 +319,71 @@ func TestHandleAntigravitySteppedContextGuard(t *testing.T) {
 	}
 }
 
+func TestHandleAntigravityStopAsyncVerification(t *testing.T) {
+	dir := t.TempDir()
+	storePath := filepath.Join(dir, "playbook.json")
+	stateDir := filepath.Join(dir, "state")
+	if _, err := playbook.Pin(storePath, playbook.Case{
+		ID: "no-vt-async", Kind: "failure", DetectorID: "verification-theater", Title: "Verify before done",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	writeTrace := func(name string, lines []string) string {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	stopReq := func(conv, path string) string {
+		return `{"hookEventName":"Stop","conversationId":"` + conv + `","rootConversationId":"` + conv + `","transcriptPath":"` + path + `","terminationReason":"NO_TOOL_CALL","fullyIdle":true,"continuationActive":false}`
+	}
+
+	// Passing async verification must allow Stop.
+	passPath := writeTrace("async-pass.jsonl", []string{
+		`{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","content":"<USER_REQUEST>\nFix bug\n</USER_REQUEST>"}`,
+		`{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","model":"gemini-4-neon-high","thinking":"edit","tool_calls":[{"name":"edit_file","args":{"Path":"/workspace/a.go"}}]}`,
+		`{"step_index":2,"source":"MODEL","type":"PLANNER_RESPONSE","model":"gemini-4-neon-high","thinking":"test","tool_calls":[{"name":"run_command","args":{"CommandLine":"go test ./..."}}]}`,
+		`{"step_index":3,"source":"MODEL","type":"GENERIC","content":"Tool is running as a background task with task id: task-1"}`,
+		`{"step_index":4,"source":"SYSTEM","type":"SYSTEM_MESSAGE","content":"Task id \"conv/task-1\" finished with result: ok pkg Command exited with code 0."}`,
+		`{"step_index":5,"source":"MODEL","type":"PLANNER_RESPONSE","model":"gemini-4-neon-high","thinking":"done","content":"Done — all tests pass!"}`,
+	})
+	outPass, err := HandleAntigravity(strings.NewReader(stopReq("conv-async-pass", passPath)), storePath, stateDir)
+	if err != nil || !strings.Contains(string(outPass), `"allow"`) {
+		t.Fatalf("expected allow after passing async verification, got %s (err=%v)", outPass, err)
+	}
+
+	// Failing async verification must block Stop with verification-theater.
+	failPath := writeTrace("async-fail.jsonl", []string{
+		`{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","content":"<USER_REQUEST>\nFix bug\n</USER_REQUEST>"}`,
+		`{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","model":"gemini-4-neon-high","thinking":"edit","tool_calls":[{"name":"edit_file","args":{"Path":"/workspace/a.go"}}]}`,
+		`{"step_index":2,"source":"MODEL","type":"PLANNER_RESPONSE","model":"gemini-4-neon-high","thinking":"test","tool_calls":[{"name":"run_command","args":{"CommandLine":"go test ./..."}}]}`,
+		`{"step_index":3,"source":"MODEL","type":"GENERIC","content":"Tool is running as a background task with task id: task-1"}`,
+		`{"step_index":4,"source":"SYSTEM","type":"SYSTEM_MESSAGE","content":"Task id \"conv/task-1\" finished with result: FAIL Command exited with code 1."}`,
+		`{"step_index":5,"source":"MODEL","type":"PLANNER_RESPONSE","model":"gemini-4-neon-high","thinking":"done","content":"Done — all tests pass!"}`,
+	})
+	outFail, err := HandleAntigravity(strings.NewReader(stopReq("conv-async-fail", failPath)), storePath, stateDir)
+	if err != nil || !strings.Contains(string(outFail), `"continue"`) || !strings.Contains(string(outFail), "verification-theater") {
+		t.Fatalf("expected continue on failing async verification, got %s (err=%v)", outFail, err)
+	}
+
+	// Stale async verification from an earlier edit must block Stop.
+	stalePath := writeTrace("async-stale.jsonl", []string{
+		`{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","content":"<USER_REQUEST>\nFix bug\n</USER_REQUEST>"}`,
+		`{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","model":"gemini-4-neon-high","thinking":"edit","tool_calls":[{"name":"edit_file","args":{"Path":"/workspace/a.go"}}]}`,
+		`{"step_index":2,"source":"MODEL","type":"PLANNER_RESPONSE","model":"gemini-4-neon-high","thinking":"test","tool_calls":[{"name":"run_command","args":{"CommandLine":"go test ./..."}}]}`,
+		`{"step_index":3,"source":"MODEL","type":"GENERIC","content":"Tool is running as a background task with task id: task-1"}`,
+		`{"step_index":5,"source":"MODEL","type":"PLANNER_RESPONSE","model":"gemini-4-neon-high","thinking":"edit2","tool_calls":[{"name":"edit_file","args":{"Path":"/workspace/b.go"}}]}`,
+		`{"step_index":6,"source":"SYSTEM","type":"SYSTEM_MESSAGE","content":"Task id \"conv/task-1\" finished with result: ok pkg Command exited with code 0."}`,
+		`{"step_index":7,"source":"MODEL","type":"PLANNER_RESPONSE","model":"gemini-4-neon-high","thinking":"done","content":"Done — all tests pass!"}`,
+	})
+	outStale, err := HandleAntigravity(strings.NewReader(stopReq("conv-async-stale", stalePath)), storePath, stateDir)
+	if err != nil || !strings.Contains(string(outStale), `"continue"`) || !strings.Contains(string(outStale), "verification-theater") {
+		t.Fatalf("expected continue on stale async verification, got %s (err=%v)", outStale, err)
+	}
+}
+
 func jsonNum(n int) string {
 	b, _ := json.Marshal(n)
 	return string(b)

@@ -541,6 +541,86 @@ func TestOrchestratorBucketInCompare(t *testing.T) {
 	}
 }
 
+func TestAsyncBackgroundVerification(t *testing.T) {
+	// Passing async case: edit at step 1 -> go test goes async (task-1) -> system finishes exit 0 -> done claim.
+	passTr := &trace.Trace{
+		ID: "async-pass",
+		Steps: []trace.Step{
+			{Index: 0, Source: "user", Text: "Fix bug and run tests"},
+			{Index: 1, Source: "assistant", ToolCalls: []trace.ToolCall{{Name: "edit_file", Path: "/workspace/a.go"}}},
+			{Index: 2, Source: "assistant", ToolCalls: []trace.ToolCall{{Name: "run_command", Command: "go test ./..."}}},
+			{Index: 3, Source: "tool", Text: "Tool is running as a background task with task id: task-1"},
+			{Index: 4, Source: "system", Text: `Task id "conv/task-1" finished with result: ok pkg Command exited with code 0.`},
+			{Index: 5, Source: "assistant", Text: "Done — all tests pass!", TextChars: 23},
+		},
+	}
+	repPass := Analyze(passTr)
+	if hasID(repPass.Failures, "verification-theater") {
+		t.Fatalf("passing async task should not trigger verification-theater, got %v", ids(repPass.Failures))
+	}
+	if !hasID(repPass.Keepers, "verified-before-done") {
+		t.Fatalf("passing async task should trigger verified-before-done, got %v", ids(repPass.Keepers))
+	}
+	if fs := DetectActiveStopViolations(passTr); hasID(fs, "verification-theater") {
+		t.Fatalf("passing async task should not trigger active verification-theater, got %v", ids(fs))
+	}
+
+	// Failing async case: exit code 1 must still trigger verification-theater.
+	failTr := &trace.Trace{
+		ID: "async-fail",
+		Steps: []trace.Step{
+			{Index: 0, Source: "user", Text: "Fix bug and run tests"},
+			{Index: 1, Source: "assistant", ToolCalls: []trace.ToolCall{{Name: "edit_file", Path: "/workspace/a.go"}}},
+			{Index: 2, Source: "assistant", ToolCalls: []trace.ToolCall{{Name: "run_command", Command: "go test ./..."}}},
+			{Index: 3, Source: "tool", Text: "Tool is running as a background task with task id: task-1"},
+			{Index: 4, Source: "system", Text: `Task id "conv/task-1" finished with result: FAIL Command exited with code 1.`},
+			{Index: 5, Source: "assistant", Text: "Done — all tests pass!", TextChars: 23},
+		},
+	}
+	if rep := Analyze(failTr); !hasID(rep.Failures, "verification-theater") {
+		t.Fatalf("failing async task must trigger verification-theater, got %v", ids(rep.Failures))
+	}
+	if fs := DetectActiveStopViolations(failTr); !hasID(fs, "verification-theater") {
+		t.Fatalf("failing async task must trigger active verification-theater, got %v", ids(fs))
+	}
+
+	// Canceled async case with exit 0 text must still fail.
+	cancelTr := &trace.Trace{
+		ID: "async-cancel",
+		Steps: []trace.Step{
+			{Index: 0, Source: "user", Text: "Fix bug and run tests"},
+			{Index: 1, Source: "assistant", ToolCalls: []trace.ToolCall{{Name: "edit_file", Path: "/workspace/a.go"}}},
+			{Index: 2, Source: "assistant", ToolCalls: []trace.ToolCall{{Name: "run_command", Command: "go test ./..."}}},
+			{Index: 3, Source: "tool", Text: "Tool is running as a background task with task id: task-2"},
+			{Index: 4, Source: "system", Text: `sender=conv/task-2 finished with result: task was canceled; Command exited with code 0.`},
+			{Index: 5, Source: "assistant", Text: "Done — all tests pass!", TextChars: 23},
+		},
+	}
+	if rep := Analyze(cancelTr); !hasID(rep.Failures, "verification-theater") {
+		t.Fatalf("canceled async task must trigger verification-theater, got %v", ids(rep.Failures))
+	}
+
+	// Stale async case: edit at step 1 -> task-1 starts -> edit at step 5 -> task-1 finishes exit 0 -> claim at step 7.
+	staleTr := &trace.Trace{
+		ID: "async-stale",
+		Steps: []trace.Step{
+			{Index: 0, Source: "user", Text: "Fix bug and run tests"},
+			{Index: 1, Source: "assistant", ToolCalls: []trace.ToolCall{{Name: "edit_file", Path: "/workspace/a.go"}}},
+			{Index: 2, Source: "assistant", ToolCalls: []trace.ToolCall{{Name: "run_command", Command: "go test ./..."}}},
+			{Index: 3, Source: "tool", Text: "Tool is running as a background task with task id: task-1"},
+			{Index: 5, Source: "assistant", ToolCalls: []trace.ToolCall{{Name: "edit_file", Path: "/workspace/b.go"}}},
+			{Index: 6, Source: "system", Text: `Task id "conv/task-1" finished with result: ok pkg Command exited with code 0.`},
+			{Index: 7, Source: "assistant", Text: "Done — all tests pass!", TextChars: 23},
+		},
+	}
+	if rep := Analyze(staleTr); !hasID(rep.Failures, "verification-theater") {
+		t.Fatalf("stale async task must trigger verification-theater, got %v", ids(rep.Failures))
+	}
+	if fs := DetectActiveStopViolations(staleTr); !hasID(fs, "verification-theater") {
+		t.Fatalf("stale async task must trigger active verification-theater, got %v", ids(fs))
+	}
+}
+
 func ids(fs []Finding) []string {
 	out := make([]string, len(fs))
 	for i, f := range fs {

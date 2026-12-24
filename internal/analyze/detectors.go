@@ -17,8 +17,13 @@ var (
 	rxVerifyCmd      = regexp.MustCompile(`(?i)(?:^|[;&|]\s*|\$\s*)(?:[A-Za-z0-9_]+=[^\s]+\s+)*(?:go test|go vet|go build|pytest|python3?\s+-m\s+unittest|unittest|npm test|vitest|cargo test|playwright|curl|tsc|eslint|golangci-lint|\S*checks\.sh|verify)\b`)
 	rxWallComplaint  = regexp.MustCompile(`(?i)\b(wall of text|blocks? of text|too much text|just text|no visuals)\b`)
 	rxManualHandoff  = regexp.MustCompile(`(?i)\b(run this command|paste this|type this|open a terminal and run|manually run|you(?:'ll)? need to run)\b`)
-	rxManualVerified = regexp.MustCompile(`(?i)\b(tried:|verified:|tested:|log[: ]|command exited with code 0)\b`)
-	rxCapsWord       = regexp.MustCompile(`\b[A-Z]{4,}\b`)
+	rxManualVerified  = regexp.MustCompile(`(?i)\b(tried:|verified:|tested:|log[: ]|command exited with code 0)\b`)
+	rxCapsWord        = regexp.MustCompile(`\b[A-Z]{4,}\b`)
+	rxAsyncTaskStart  = regexp.MustCompile(`Tool is running as a background task with task id:\s*([A-Za-z0-9._/-]+)`)
+	rxAsyncTaskDone   = regexp.MustCompile(`Task id "([A-Za-z0-9._/-]+)" finished with result:`)
+	rxAsyncSenderDone = regexp.MustCompile(`sender=([A-Za-z0-9._/-]+)`)
+	rxAsyncExitZero   = regexp.MustCompile(`(?i)\bcommand exited with code 0\b`)
+	rxAsyncExitBad    = regexp.MustCompile(`(?i)(?:was canceled|exit status|\bcommand exited with code [1-9]\d*\b)`)
 )
 
 var commonAcronyms = map[string]bool{
@@ -64,6 +69,52 @@ func isVerifyCommand(cmd string) bool {
 		return false
 	}
 	return rxVerifyCmd.MatchString(cmd)
+}
+
+func extractAsyncTaskStart(text string) (string, bool) {
+	m := rxAsyncTaskStart.FindStringSubmatch(text)
+	if len(m) != 2 {
+		return "", false
+	}
+	return m[1], true
+}
+
+func parseAsyncTaskCompletion(text string) (taskID string, passed bool, ok bool) {
+	if m := rxAsyncTaskDone.FindStringSubmatch(text); len(m) == 2 {
+		taskID = m[1]
+	} else if strings.Contains(strings.ToLower(text), "finished with result:") {
+		if m := rxAsyncSenderDone.FindStringSubmatch(text); len(m) == 2 {
+			taskID = m[1]
+		}
+	}
+	if taskID == "" {
+		return "", false, false
+	}
+	passed = rxAsyncExitZero.MatchString(text) && !rxAsyncExitBad.MatchString(text)
+	return taskID, passed, true
+}
+
+func asyncTaskBase(id string) string {
+	if i := strings.LastIndex(id, "/"); i >= 0 {
+		return id[i+1:]
+	}
+	return id
+}
+
+func matchPendingAsync(pending map[string]int, taskID string) (string, int, bool) {
+	if editIdx, ok := pending[taskID]; ok {
+		return taskID, editIdx, true
+	}
+	base := asyncTaskBase(taskID)
+	if editIdx, ok := pending[base]; ok {
+		return base, editIdx, true
+	}
+	for k, editIdx := range pending {
+		if asyncTaskBase(k) == base {
+			return k, editIdx, true
+		}
+	}
+	return "", 0, false
 }
 
 func isPraise(s string) bool {
@@ -546,6 +597,7 @@ func scanVerification(tr *trace.Trace) (theaterIdx int, theaterEv string, verifi
 	lastEdit := -1
 	lastPassVerify := -1
 	var pendingTools []bool
+	pendingAsync := map[string]int{}
 	turnHasVerify := false
 	turnVerifyFailed := false
 	turnLastToolIdx := -1
@@ -587,15 +639,30 @@ func scanVerification(tr *trace.Trace) (theaterIdx int, theaterEv string, verifi
 			isVer := pendingTools[0]
 			pendingTools = pendingTools[1:]
 			if isVer {
-				turnHasVerify = true
-				if st.ExitCode == nil || *st.ExitCode != 0 || st.IsError {
-					turnVerifyFailed = true
+				if taskID, ok := extractAsyncTaskStart(st.Text); ok {
+					if lastEdit >= 0 {
+						pendingAsync[taskID] = lastEdit
+					}
 				} else {
-					turnLastToolIdx = st.Index
+					turnHasVerify = true
+					if st.ExitCode == nil || *st.ExitCode != 0 || st.IsError {
+						turnVerifyFailed = true
+					} else {
+						turnLastToolIdx = st.Index
+					}
 				}
 			}
 			if len(pendingTools) == 0 {
 				flushTurn()
+			}
+		} else if st.Source == "system" {
+			if taskID, passed, ok := parseAsyncTaskCompletion(st.Text); ok {
+				if key, editIdx, found := matchPendingAsync(pendingAsync, taskID); found {
+					delete(pendingAsync, key)
+					if passed && editIdx == lastEdit && lastEdit >= 0 {
+						lastPassVerify = st.Index
+					}
+				}
 			}
 		}
 	}
@@ -761,6 +828,7 @@ func DetectActiveStopViolations(tr *trace.Trace) []Finding {
 	lastPassVerify := -1
 	lastVerifyClaim := -1
 	var pendingTools []bool
+	pendingAsync := map[string]int{}
 	turnHasVerify := false
 	turnVerifyFailed := false
 	turnLastToolIdx := -1
@@ -794,15 +862,30 @@ func DetectActiveStopViolations(tr *trace.Trace) []Finding {
 			isVer := pendingTools[0]
 			pendingTools = pendingTools[1:]
 			if isVer {
-				turnHasVerify = true
-				if st.ExitCode == nil || *st.ExitCode != 0 || st.IsError {
-					turnVerifyFailed = true
+				if taskID, ok := extractAsyncTaskStart(st.Text); ok {
+					if lastEdit >= 0 {
+						pendingAsync[taskID] = lastEdit
+					}
 				} else {
-					turnLastToolIdx = st.Index
+					turnHasVerify = true
+					if st.ExitCode == nil || *st.ExitCode != 0 || st.IsError {
+						turnVerifyFailed = true
+					} else {
+						turnLastToolIdx = st.Index
+					}
 				}
 			}
 			if len(pendingTools) == 0 {
 				flushTurn()
+			}
+		} else if st.Source == "system" {
+			if taskID, passed, ok := parseAsyncTaskCompletion(st.Text); ok {
+				if key, editIdx, found := matchPendingAsync(pendingAsync, taskID); found {
+					delete(pendingAsync, key)
+					if passed && editIdx == lastEdit && lastEdit >= 0 {
+						lastPassVerify = st.Index
+					}
+				}
 			}
 		}
 	}
