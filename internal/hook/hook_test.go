@@ -195,3 +195,131 @@ func TestHandleAntigravityStopUndocumentedChange(t *testing.T) {
 		t.Fatalf("expected allow when docs updated, got %s (err=%v)", out3, err)
 	}
 }
+
+func TestHandleAntigravityPerStepMarkerRearmingAndActiveGating(t *testing.T) {
+	dir := t.TempDir()
+	storePath := filepath.Join(dir, "playbook.json")
+	stateDir := filepath.Join(dir, "state")
+	if _, err := playbook.Pin(storePath, playbook.Case{
+		ID: "no-vt", Kind: "failure", DetectorID: "verification-theater", Title: "Verify before done",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	trPath := filepath.Join(dir, "rearm.jsonl")
+	payload := `{"hookEventName":"Stop","conversationId":"conv-rearm","rootConversationId":"conv-rearm","transcriptPath":"` + trPath + `","terminationReason":"NO_TOOL_CALL","fullyIdle":true,"continuationActive":false}`
+
+	// Turn 1: violation at step 2.
+	turn1 := []string{
+		`{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","content":"<USER_REQUEST>\nFix bug\n</USER_REQUEST>"}`,
+		`{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","model":"gemini-4-neon-high","thinking":"edit","tool_calls":[{"name":"edit_file","args":{"Path":"/workspace/a.go"}}]}`,
+		`{"step_index":2,"source":"MODEL","type":"PLANNER_RESPONSE","model":"gemini-4-neon-high","thinking":"done","content":"Done — fixed turn 1 without tests!"}`,
+	}
+	if err := os.WriteFile(trPath, []byte(strings.Join(turn1, "\n")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out1, _ := HandleAntigravity(strings.NewReader(payload), storePath, stateDir)
+	if !strings.Contains(string(out1), `"continue"`) || !strings.Contains(string(out1), "step 2") {
+		t.Fatalf("expected continue on step 2, got %s", out1)
+	}
+	// Retry same step 2 -> allowed (marker conv-rearm__verification-theater__step2).
+	out2, _ := HandleAntigravity(strings.NewReader(payload), storePath, stateDir)
+	if !strings.Contains(string(out2), `"allow"`) {
+		t.Fatalf("expected allow on retry of step 2, got %s", out2)
+	}
+
+	// Turn 2: new edit at step 5 and new violation at step 6 -> MUST re-arm and block once.
+	turn2 := append(append([]string{}, turn1...),
+		`{"step_index":3,"source":"USER_EXPLICIT","type":"USER_INPUT","content":"<USER_REQUEST>\nFix another\n</USER_REQUEST>"}`,
+		`{"step_index":4,"source":"MODEL","type":"PLANNER_RESPONSE","model":"gemini-4-neon-high","thinking":"test","tool_calls":[{"name":"run_command","args":{"CommandLine":"go test ./..."}}]}`,
+		`{"step_index":5,"source":"MODEL","type":"GENERIC","content":"Command exited with code 0."}`,
+		`{"step_index":6,"source":"MODEL","type":"PLANNER_RESPONSE","model":"gemini-4-neon-high","thinking":"edit","tool_calls":[{"name":"edit_file","args":{"Path":"/workspace/b.go"}}]}`,
+		`{"step_index":7,"source":"MODEL","type":"PLANNER_RESPONSE","model":"gemini-4-neon-high","thinking":"done","content":"Done — fixed turn 2 without tests!"}`,
+	)
+	if err := os.WriteFile(trPath, []byte(strings.Join(turn2, "\n")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out3, _ := HandleAntigravity(strings.NewReader(payload), storePath, stateDir)
+	if !strings.Contains(string(out3), `"continue"`) || !strings.Contains(string(out3), "step 7") {
+		t.Fatalf("expected re-armed continue on step 7, got %s", out3)
+	}
+	out4, _ := HandleAntigravity(strings.NewReader(payload), storePath, stateDir)
+	if !strings.Contains(string(out4), `"allow"`) {
+		t.Fatalf("expected allow on retry of step 7, got %s", out4)
+	}
+
+	// Turn 3: run passing verify command after step 6 -> must ALLOW even though step 2 and 7 existed in history.
+	turn3 := append(append([]string{}, turn2...),
+		`{"step_index":8,"source":"MODEL","type":"PLANNER_RESPONSE","model":"gemini-4-neon-high","thinking":"verify","tool_calls":[{"name":"run_command","args":{"CommandLine":"go test ./..."}}]}`,
+		`{"step_index":9,"source":"MODEL","type":"GENERIC","content":"Command exited with code 0."}`,
+		`{"step_index":10,"source":"MODEL","type":"PLANNER_RESPONSE","model":"gemini-4-neon-high","thinking":"done","content":"Done — all tests pass now!"}`,
+	)
+	if err := os.WriteFile(trPath, []byte(strings.Join(turn3, "\n")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out5, _ := HandleAntigravity(strings.NewReader(payload), storePath, stateDir)
+	if !strings.Contains(string(out5), `"allow"`) {
+		t.Fatalf("expected allow after clean verification on turn 3, got %s", out5)
+	}
+}
+
+func TestHandleAntigravitySteppedContextGuard(t *testing.T) {
+	dir := t.TempDir()
+	storePath := filepath.Join(dir, "pb.json")
+	stateDir := filepath.Join(dir, "state")
+
+	// Gradual crossing: 185k -> 265k -> 345k fires once per threshold.
+	gradPath := filepath.Join(dir, "grad.jsonl")
+	gradPayload := `{"hookEventName":"Stop","conversationId":"conv-grad","rootConversationId":"conv-grad","transcriptPath":"` + gradPath + `","terminationReason":"NO_TOOL_CALL","fullyIdle":true,"continuationActive":false}`
+	writeCtx := func(p string, cache int) {
+		lines := []string{
+			`{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","content":"<USER_REQUEST>\nAudit\n</USER_REQUEST>"}`,
+			`{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","model":"gemini-4-neon-high","input_tokens":5000,"cache_read_tokens":` + jsonNum(cache) + `,"thinking":"ok","content":"Summary complete."}`,
+		}
+		if err := os.WriteFile(p, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	writeCtx(gradPath, 180000) // 185k
+	out, _ := HandleAntigravity(strings.NewReader(gradPayload), storePath, stateDir)
+	if !strings.Contains(string(out), "180k rot zone") || !strings.Contains(string(out), "paste-ready restart sentence") {
+		t.Fatalf("expected 180k guard, got %s", out)
+	}
+	if out2, _ := HandleAntigravity(strings.NewReader(gradPayload), storePath, stateDir); !strings.Contains(string(out2), `"allow"`) {
+		t.Fatalf("expected allow after 180k guard marked, got %s", out2)
+	}
+
+	writeCtx(gradPath, 260000) // 265k
+	out, _ = HandleAntigravity(strings.NewReader(gradPayload), storePath, stateDir)
+	if !strings.Contains(string(out), "260k rot zone") {
+		t.Fatalf("expected 260k guard, got %s", out)
+	}
+
+	writeCtx(gradPath, 340000) // 345k
+	out, _ = HandleAntigravity(strings.NewReader(gradPayload), storePath, stateDir)
+	if !strings.Contains(string(out), "340k rot zone") {
+		t.Fatalf("expected 340k guard, got %s", out)
+	}
+
+	// Jump straight to 350k: fires 340k ONCE and marks lower thresholds so it never spams.
+	jumpPath := filepath.Join(dir, "jump.jsonl")
+	jumpPayload := `{"hookEventName":"Stop","conversationId":"conv-jump","rootConversationId":"conv-jump","transcriptPath":"` + jumpPath + `","terminationReason":"NO_TOOL_CALL","fullyIdle":true,"continuationActive":false}`
+	writeCtx(jumpPath, 345000) // 350k
+	out, _ = HandleAntigravity(strings.NewReader(jumpPayload), storePath, stateDir)
+	if !strings.Contains(string(out), "340k rot zone") {
+		t.Fatalf("expected 340k guard on jump to 350k, got %s", out)
+	}
+	if out2, _ := HandleAntigravity(strings.NewReader(jumpPayload), storePath, stateDir); !strings.Contains(string(out2), `"allow"`) {
+		t.Fatalf("expected allow on repeat stop after 350k jump, got %s", out2)
+	}
+	for _, k := range []string{"context-guard-180k", "context-guard-260k", "context-guard-340k"} {
+		if !hasMarker(stateDir, "conv-jump__"+k) {
+			t.Fatalf("expected marker %s to be written on 350k jump", k)
+		}
+	}
+}
+
+func jsonNum(n int) string {
+	b, _ := json.Marshal(n)
+	return string(b)
+}

@@ -134,14 +134,14 @@ func handleAGYStop(in AntigravityInput, storePath, stateDir string) ([]byte, err
 	}
 	var reasons []string
 	var triggeredKeys []string
-	for _, f := range rep.Failures {
+	for _, f := range analyze.DetectActiveStopViolations(tr) {
 		if !blockSet[f.ID] {
 			continue
 		}
 		if !pinnedFailDet[f.ID] && f.Severity != "high" {
 			continue
 		}
-		key := sessKey + "__" + f.ID
+		key := fmt.Sprintf("%s__%s__step%d", sessKey, f.ID, f.StepIndex)
 		if hasMarker(stateDir, key) {
 			continue
 		}
@@ -158,13 +158,46 @@ func handleAGYStop(in AntigravityInput, storePath, stateDir string) ([]byte, err
 		})
 	}
 
-	// Context-rot guard: warn once per session when crossing 180k tokens or after compaction.
-	if rep.Metrics.MaxContextTokens >= 180000 || rep.Metrics.CompactionCount > 0 {
-		key := sessKey + "__context-guard"
+	// Stepped context-rot guard: 180k, 260k, and 340k tokens (or compaction below 180k).
+	type ctxThreshold struct {
+		tokens int64
+		key    string
+		label  string
+	}
+	thresholds := []ctxThreshold{
+		{340000, "context-guard-340k", "340k"},
+		{260000, "context-guard-260k", "260k"},
+		{180000, "context-guard-180k", "180k"},
+	}
+	var crossed []ctxThreshold
+	for _, th := range thresholds {
+		if rep.Metrics.MaxContextTokens >= th.tokens {
+			crossed = append(crossed, th)
+		}
+	}
+	if len(crossed) > 0 {
+		highest := crossed[0]
+		key := sessKey + "__" + highest.key
+		if !hasMarker(stateDir, key) && !alreadyAdvisedFreshSession(tr) {
+			for _, th := range crossed {
+				writeMarker(stateDir, sessKey+"__"+th.key)
+			}
+			kTok := float64(rep.Metrics.MaxContextTokens) / 1000.0
+			msg := fmt.Sprintf("qaunxi context guard: session reached %.1fk tokens (%d compaction(s), >%s rot zone). Wrap up now, record unfinished items in your open items/changelog, and give one paste-ready restart sentence for a fresh session.", kTok, rep.Metrics.CompactionCount, highest.label)
+			if !vr.Clean {
+				msg += fmt.Sprintf(" (playbook: %d regressed, %d drifted)", vr.Regressed, vr.Drifted)
+			}
+			return json.Marshal(map[string]string{
+				"decision": "continue",
+				"reason":   msg,
+			})
+		}
+	} else if rep.Metrics.CompactionCount > 0 {
+		key := sessKey + "__context-guard-180k"
 		if !hasMarker(stateDir, key) && !alreadyAdvisedFreshSession(tr) {
 			writeMarker(stateDir, key)
 			kTok := float64(rep.Metrics.MaxContextTokens) / 1000.0
-			msg := fmt.Sprintf("qaunxi context guard: session reached %.1fk tokens (%d compaction(s), >180k rot zone). Summarize state cleanly and recommend starting a fresh session.", kTok, rep.Metrics.CompactionCount)
+			msg := fmt.Sprintf("qaunxi context guard: session reached %.1fk tokens (%d compaction(s), >180k rot zone). Wrap up now, record unfinished items in your open items/changelog, and give one paste-ready restart sentence for a fresh session.", kTok, rep.Metrics.CompactionCount)
 			if !vr.Clean {
 				msg += fmt.Sprintf(" (playbook: %d regressed, %d drifted)", vr.Regressed, vr.Drifted)
 			}
