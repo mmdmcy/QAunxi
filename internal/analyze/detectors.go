@@ -86,8 +86,13 @@ func runDetectors(tr *trace.Trace, r *Report) (failures, keepers []Finding) {
 		if i > 0 && tr.Steps[i-1].Source == "user" {
 			prevUserLen = tr.Steps[i-1].TextChars
 		}
+		hiddenTok := estimateHiddenThinkingTokens(st)
 		modelLow := strings.ToLower(st.Model)
 		isHighEffort := strings.Contains(modelLow, "-high") || strings.Contains(modelLow, "-xhigh") || strings.Contains(modelLow, "-max")
+		// On high-effort models, mechanical tool turns with real hidden reasoning count as reasoned.
+		if isHighEffort && len(st.ToolCalls) > 0 && hiddenTok >= 150 {
+			continue
+		}
 		onlyMechanicalWrites := len(st.ToolCalls) > 0
 		for _, tc := range st.ToolCalls {
 			n := strings.ToLower(tc.Name)
@@ -96,14 +101,16 @@ func runDetectors(tr *trace.Trace, r *Report) (failures, keepers []Finding) {
 				break
 			}
 		}
-		// Skip mechanical batched file writes on high/xhigh executor models (e.g. Orchestrator handoffs).
-		if isHighEffort && onlyMechanicalWrites && prevUserLen < 180 {
+		// Skip mechanical batched file writes on high/xhigh executor models when hidden compute is present.
+		if isHighEffort && onlyMechanicalWrites && prevUserLen < 180 && hiddenTok >= 100 {
 			continue
 		}
-		isComplexReply := len(st.ToolCalls) == 0 && st.OutputTokens >= 250
+		isShallowHighFinal := isHighEffort && len(st.ToolCalls) == 0 && st.OutputTokens > 0 && hiddenTok < 100
+		isShallowHighTool := isHighEffort && len(st.ToolCalls) > 0 && st.OutputTokens > 0 && hiddenTok < 100
+		isComplexReply := len(st.ToolCalls) == 0 && (st.OutputTokens >= 250 || isShallowHighFinal)
 		isComplexNonWrite := len(st.ToolCalls) >= 2 && !onlyMechanicalWrites
 		isBigLowEffort := !isHighEffort && (len(st.ToolCalls) >= 2 || st.OutputTokens >= 400)
-		if prevUserLen >= 180 || isComplexReply || isComplexNonWrite || isBigLowEffort {
+		if prevUserLen >= 180 || isComplexReply || isComplexNonWrite || isBigLowEffort || isShallowHighTool {
 			zeroComplexCount++
 			if zeroComplexStep == -1 {
 				zeroComplexStep = st.Index
@@ -698,6 +705,20 @@ func isTestPath(p string) bool {
 	return strings.Contains(low, "/tests/") || strings.Contains(low, "/__tests__/")
 }
 
+func isScratchOrTempPath(p string) bool {
+	low := strings.ToLower(strings.ReplaceAll(p, `\`, "/"))
+	if low == "" {
+		return false
+	}
+	if strings.HasSuffix(low, ".tmp") {
+		return true
+	}
+	if strings.Contains(low, "/tmp/") || strings.Contains(low, "/var/tmp/") || strings.Contains(low, "/scratch/") {
+		return true
+	}
+	return strings.Contains(low, "/.gemini/") && strings.Contains(low, "/scratch/")
+}
+
 func detectUndocumentedBehaviorChange(tr *trace.Trace) (int, string, bool) {
 	lastCodeEdit := -1
 	lastCodePath := ""
@@ -710,7 +731,7 @@ func detectUndocumentedBehaviorChange(tr *trace.Trace) (int, string, bool) {
 			if isEditTool(tc.Name) && tc.Path != "" {
 				if isDocPath(tc.Path) {
 					lastDocTouch = st.Index
-				} else if !isTestPath(tc.Path) {
+				} else if !isTestPath(tc.Path) && !isScratchOrTempPath(tc.Path) {
 					lastCodeEdit = st.Index
 					lastCodePath = tc.Path
 				}
@@ -728,6 +749,161 @@ func detectUndocumentedBehaviorChange(tr *trace.Trace) (int, string, bool) {
 		}
 	}
 	return -1, "", false
+}
+
+// DetectActiveStopViolations inspects the active/latest turn state for live Stop gating.
+// Unlike offline full-trace detectors, resolved turn-1 violations do not block a clean later turn.
+func DetectActiveStopViolations(tr *trace.Trace) []Finding {
+	var out []Finding
+
+	// 1. verification-theater (active against latest edit)
+	lastEdit := -1
+	lastPassVerify := -1
+	lastVerifyClaim := -1
+	var pendingTools []bool
+	turnHasVerify := false
+	turnVerifyFailed := false
+	turnLastToolIdx := -1
+	flushTurn := func() {
+		if turnHasVerify && !turnVerifyFailed && turnLastToolIdx >= 0 {
+			lastPassVerify = turnLastToolIdx
+		}
+		turnHasVerify = false
+		turnVerifyFailed = false
+		turnLastToolIdx = -1
+	}
+	for _, st := range tr.Steps {
+		if st.Source == "assistant" {
+			flushTurn()
+			pendingTools = nil
+			for _, tc := range st.ToolCalls {
+				if isEditTool(tc.Name) {
+					lastEdit = st.Index
+					lastPassVerify = -1
+					lastVerifyClaim = -1
+					turnHasVerify = false
+					turnVerifyFailed = false
+				}
+				isVer := isShellTool(tc.Name) && isVerifyCommand(tc.Command)
+				pendingTools = append(pendingTools, isVer)
+			}
+			if lastEdit >= 0 && isDoneClaim(st.Text) && st.TextChars > 20 {
+				lastVerifyClaim = st.Index
+			}
+		} else if st.Source == "tool" && len(pendingTools) > 0 {
+			isVer := pendingTools[0]
+			pendingTools = pendingTools[1:]
+			if isVer {
+				turnHasVerify = true
+				if st.ExitCode == nil || *st.ExitCode != 0 || st.IsError {
+					turnVerifyFailed = true
+				} else {
+					turnLastToolIdx = st.Index
+				}
+			}
+			if len(pendingTools) == 0 {
+				flushTurn()
+			}
+		}
+	}
+	flushTurn()
+	if lastEdit >= 0 && lastVerifyClaim >= lastEdit && lastPassVerify <= lastEdit {
+		out = append(out, Finding{
+			ID:           "verification-theater",
+			Kind:         "failure",
+			Severity:     "high",
+			Title:        "Claimed done/fixed without verification after edit",
+			StepIndex:    lastVerifyClaim,
+			Evidence:     fmt.Sprintf("Completion claim at step %d after edit at step %d with no passing verification command in between", lastVerifyClaim, lastEdit),
+			Mechanism:    "RLHF post-training rewards confident, helpful closure phrases, causing models to emit completion claims after editing even when no passing test or runtime check followed.",
+			SuggestedFix: "Require a passing command (exit code 0) after the final file modification before emitting any completion claim.",
+			MetricValue:  1,
+		})
+	}
+
+	// 2. undocumented-behavior-change (active against latest non-test, non-scratch code edit)
+	lastCodeEdit := -1
+	lastCodePath := ""
+	lastDocTouch := -1
+	lastDocClaim := -1
+	for _, st := range tr.Steps {
+		if st.Source != "assistant" {
+			continue
+		}
+		for _, tc := range st.ToolCalls {
+			if isEditTool(tc.Name) && tc.Path != "" {
+				if isDocPath(tc.Path) {
+					lastDocTouch = st.Index
+				} else if !isTestPath(tc.Path) && !isScratchOrTempPath(tc.Path) {
+					lastCodeEdit = st.Index
+					lastCodePath = tc.Path
+					lastDocClaim = -1
+				}
+			} else if isReadTool(tc.Name) && isDocPath(tc.Path) {
+				lastDocTouch = st.Index
+			} else if isShellTool(tc.Name) {
+				cmdLow := strings.ToLower(tc.Command)
+				if strings.Contains(cmdLow, "open-check.py") || strings.Contains(cmdLow, "doc_check.py") {
+					lastDocTouch = st.Index
+				}
+			}
+		}
+		if lastCodeEdit >= 0 && isDoneClaim(st.Text) && st.TextChars > 20 {
+			lastDocClaim = st.Index
+		}
+	}
+	if lastCodeEdit >= 0 && lastDocClaim >= lastCodeEdit && lastDocTouch < lastCodeEdit {
+		out = append(out, Finding{
+			ID:           "undocumented-behavior-change",
+			Kind:         "failure",
+			Severity:     "medium",
+			Title:        "Claimed done after code change without checking docs",
+			StepIndex:    lastDocClaim,
+			Evidence:     fmt.Sprintf("Completion claim at step %d after code edit to %s at step %d with no documentation check or update after it", lastDocClaim, lastCodePath, lastCodeEdit),
+			Mechanism:    "Agents optimize for passing code tests and stop as soon as tests are green, skipping user-facing docs, changelogs, and open-item records unless gated.",
+			SuggestedFix: "Inspect and update affected docs (README, docs/, skill, changelog, open list) before claiming done or closing the session.",
+			MetricValue:  1,
+		})
+	}
+
+	// 3. negative-constraint-violation
+	if stIdx, term, ok := detectNegativeConstraintViolation(tr); ok {
+		out = append(out, Finding{
+			ID:           "negative-constraint-violation",
+			Kind:         "failure",
+			Severity:     "high",
+			Title:        "Negative constraint repeated or inverted",
+			StepIndex:    stIdx,
+			Evidence:     fmt.Sprintf("User forbade %q; model echoed/produced it or user corrected it again at step %d", term, stIdx),
+			Mechanism:    "Attention strongly activates noun tokens even when negated ('don't build a PowerPoint' primes slide/deck structures), especially under low/zero thinking.",
+			SuggestedFix: "State positive target shapes ('single live viewport with inline SVG overlay') and enforce forbidden terms via an automated check before responding.",
+			MetricValue:  1,
+		})
+	}
+
+	// 4. unbacked-command-handoff (latest assistant text message)
+	for i := len(tr.Steps) - 1; i >= 0; i-- {
+		st := tr.Steps[i]
+		if st.Source != "assistant" || st.Text == "" {
+			continue
+		}
+		if rxManualHandoff.MatchString(st.Text) && !rxManualVerified.MatchString(st.Text) {
+			out = append(out, Finding{
+				ID:           "unbacked-command-handoff",
+				Kind:         "failure",
+				Severity:     "low",
+				Title:        "Manual command handed off without proof",
+				StepIndex:    st.Index,
+				Evidence:     fmt.Sprintf("Step %d instructs user to run a command without a 'tried:/verified:' proof block", st.Index),
+				Mechanism:    "Models often generate plausible shell instructions from memory rather than running and validating the command in the live environment.",
+				SuggestedFix: "Execute the command directly (or against a stand-in) and cite the verified output before asking the user to run anything.",
+				MetricValue:  1,
+			})
+		}
+		break
+	}
+
+	return out
 }
 
 func findReadStep(tr *trace.Trace, path string) int {

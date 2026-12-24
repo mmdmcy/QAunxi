@@ -207,17 +207,7 @@ func Analyze(tr *trace.Trace) Report {
 				m.EmptyThinkSteps++
 				pt.ZeroThink = true
 			}
-			visBytes := st.TextChars
-			if len(st.ToolCalls) > 0 {
-				if b, err := json.Marshal(st.ToolCalls); err == nil {
-					visBytes += len(b)
-				}
-			}
-			estVisTok := int64(math.Round(float64(visBytes) / 3.8))
-			hiddenTok := st.OutputTokens - estVisTok
-			if hiddenTok < 0 {
-				hiddenTok = 0
-			}
+			hiddenTok := estimateHiddenThinkingTokens(st)
 			pt.HiddenThinkingTokens = hiddenTok
 			hiddenThinkSum += hiddenTok
 			if st.OutputTokens > 0 && hiddenTok < 50 {
@@ -288,12 +278,16 @@ func Analyze(tr *trace.Trace) Report {
 		m.CacheHitRatio = float64(m.TotalCacheTokens) / float64(denom)
 	}
 
-	// Primary model = highest assistant step count.
-	maxMC := -1
-	for mod, c := range m.ModelCounts {
-		if c > maxMC || (c == maxMC && mod < r.PrimaryModel) {
-			maxMC = c
-			r.PrimaryModel = mod
+	// Primary model = orchestrator(planner+executor) for multi-switch Orchestrator runs, else highest step count.
+	if label := orchestratorLabel(r.Models, m.ModelCounts, r.ModelSwitches); label != "" {
+		r.PrimaryModel = label
+	} else {
+		maxMC := -1
+		for mod, c := range m.ModelCounts {
+			if c > maxMC || (c == maxMC && mod < r.PrimaryModel) {
+				maxMC = c
+				r.PrimaryModel = mod
+			}
 		}
 	}
 
@@ -384,6 +378,59 @@ func computeScore(r *Report) (int, string, []ScoreItem) {
 		grade = "D"
 	}
 	return score, grade, items
+}
+
+func estimateHiddenThinkingTokens(st trace.Step) int64 {
+	visBytes := st.TextChars
+	if len(st.ToolCalls) > 0 {
+		if b, err := json.Marshal(st.ToolCalls); err == nil {
+			visBytes += len(b)
+		}
+	}
+	estVisTok := int64(math.Round(float64(visBytes) / 3.8))
+	hiddenTok := st.OutputTokens - estVisTok
+	if hiddenTok < 0 {
+		return 0
+	}
+	return hiddenTok
+}
+
+func orchestratorLabel(models []string, modelCounts map[string]int, modelSwitches int) string {
+	if modelSwitches < 2 {
+		return ""
+	}
+	counts := map[string]int{}
+	for _, mod := range models {
+		if mod != "" {
+			counts[mod] = modelCounts[mod]
+		}
+	}
+	for mod, c := range modelCounts {
+		if mod != "" {
+			counts[mod] = c
+		}
+	}
+	var planner, executor string
+	plannerCount, executorCount := -1, -1
+	for mod, c := range counts {
+		low := strings.ToLower(mod)
+		if strings.Contains(low, "neon-high") || strings.Contains(low, "neon-xhigh") || strings.Contains(low, "carbon") {
+			if c > plannerCount || (c == plannerCount && mod < planner) {
+				plannerCount = c
+				planner = mod
+			}
+		}
+		if strings.Contains(low, "helium") || strings.Contains(low, "hydrogen") {
+			if c > executorCount || (c == executorCount && mod < executor) {
+				executorCount = c
+				executor = mod
+			}
+		}
+	}
+	if planner != "" && executor != "" {
+		return "orchestrator(" + planner + "+" + executor + ")"
+	}
+	return ""
 }
 
 func isReadTool(name string) bool {

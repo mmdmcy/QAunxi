@@ -378,6 +378,167 @@ func TestUndocumentedBehaviorChangeDetector(t *testing.T) {
 	if rep := Analyze(goodTestOnly); hasID(rep.Failures, "undocumented-behavior-change") {
 		t.Fatalf("unexpected undocumented-behavior-change on test-only edit: %v", ids(rep.Failures))
 	}
+
+	// Passing case 3: scratch/temp paths excluded from undocumented-behavior-change.
+	for _, p := range []string{
+		"/tmp/demo/helper.py",
+		"/var/tmp/check.sh",
+		"/home/alice/.gemini/antigravity-cli/brain/demo/scratch/record_demo.py",
+		`C:\work\scratch\notes.py`,
+		"/workspace/app/state.tmp",
+	} {
+		scratchTr := &trace.Trace{ID: "undoc-scratch", Steps: []trace.Step{
+			{Index: 0, Source: "user", Text: "Record demo"},
+			{Index: 1, Source: "assistant", Model: "demo-high", ThinkingChars: 100,
+				ToolCalls: []trace.ToolCall{{Name: "edit_file", Path: p}}},
+			{Index: 2, Source: "assistant", Model: "demo-high", ThinkingChars: 100,
+				ToolCalls: []trace.ToolCall{{Name: "run_command", Command: "go test ./..."}}},
+			{Index: 3, Source: "tool", ExitCode: intp(0), Text: "ok"},
+			{Index: 4, Source: "assistant", Model: "demo-high", ThinkingChars: 100,
+				Text: "Done — helper ran and output is ready.", TextChars: 38},
+		}}
+		if rep := Analyze(scratchTr); hasID(rep.Failures, "undocumented-behavior-change") {
+			t.Fatalf("unexpected undocumented-behavior-change for scratch path %q: %v", p, ids(rep.Failures))
+		}
+		if fs := DetectActiveStopViolations(scratchTr); hasID(fs, "undocumented-behavior-change") {
+			t.Fatalf("unexpected active undocumented-behavior-change for scratch path %q: %v", p, ids(fs))
+		}
+	}
+
+	// Failing case 2: real source file still flagged.
+	realSrc := &trace.Trace{ID: "undoc-real-src", Steps: []trace.Step{
+		{Index: 0, Source: "user", Text: "Update app"},
+		{Index: 1, Source: "assistant", Model: "demo-high", ThinkingChars: 100,
+			ToolCalls: []trace.ToolCall{{Name: "edit_file", Path: "src/app.go"}}},
+		{Index: 2, Source: "assistant", Model: "demo-high", ThinkingChars: 100,
+			ToolCalls: []trace.ToolCall{{Name: "run_command", Command: "go test ./..."}}},
+		{Index: 3, Source: "tool", ExitCode: intp(0), Text: "ok"},
+		{Index: 4, Source: "assistant", Model: "demo-high", ThinkingChars: 100,
+			Text: "Done — updated app and tests pass cleanly.", TextChars: 42},
+	}}
+	if fs := DetectActiveStopViolations(realSrc); !hasID(fs, "undocumented-behavior-change") {
+		t.Fatalf("expected active undocumented-behavior-change for src/app.go, got %v", ids(fs))
+	}
+}
+
+func TestDetectActiveStopViolationsResolvedVsUnresolved(t *testing.T) {
+	// Turn 1 had unresolved verification-theater and undocumented-behavior-change.
+	// Turn 2 edited again, checked docs, ran passing test, and claimed done.
+	resolved := &trace.Trace{ID: "active-resolved", Steps: []trace.Step{
+		{Index: 0, Source: "user", Text: "Fix bug"},
+		{Index: 1, Source: "assistant", ToolCalls: []trace.ToolCall{{Name: "edit_file", Path: "/workspace/app/a.go"}}},
+		{Index: 2, Source: "assistant", Text: "Done — fixed everything on turn 1!", TextChars: 34},
+		{Index: 3, Source: "user", Text: "Please test and check docs"},
+		{Index: 4, Source: "assistant", ToolCalls: []trace.ToolCall{{Name: "edit_file", Path: "/workspace/app/a.go"}}},
+		{Index: 5, Source: "assistant", ToolCalls: []trace.ToolCall{{Name: "read_file", Path: "/workspace/app/README.md"}}},
+		{Index: 6, Source: "assistant", ToolCalls: []trace.ToolCall{{Name: "run_command", Command: "go test ./..."}}},
+		{Index: 7, Source: "tool", ExitCode: intp(0), Text: "ok"},
+		{Index: 8, Source: "assistant", Text: "Done — all tests pass and docs checked.", TextChars: 39},
+	}}
+	// Offline full-trace still reports turn-1 issue.
+	if rep := Analyze(resolved); !hasID(rep.Failures, "verification-theater") {
+		t.Fatalf("expected offline verification-theater on turn 1, got %v", ids(rep.Failures))
+	}
+	// Active Stop gating must NOT block turn 2.
+	if fs := DetectActiveStopViolations(resolved); len(fs) != 0 {
+		t.Fatalf("expected 0 active Stop violations after clean turn 2, got %+v", fs)
+	}
+
+	// Unresolved latest edit at step 10 with claim at step 11 MUST block with StepIndex 11.
+	unresolved := &trace.Trace{ID: "active-unresolved", Steps: []trace.Step{
+		{Index: 0, Source: "user", Text: "Fix bug"},
+		{Index: 1, Source: "assistant", ToolCalls: []trace.ToolCall{{Name: "edit_file", Path: "/workspace/app/a.go"}}},
+		{Index: 2, Source: "assistant", ToolCalls: []trace.ToolCall{{Name: "read_file", Path: "/workspace/app/README.md"}}},
+		{Index: 3, Source: "assistant", ToolCalls: []trace.ToolCall{{Name: "run_command", Command: "go test ./..."}}},
+		{Index: 4, Source: "tool", ExitCode: intp(0), Text: "ok"},
+		{Index: 5, Source: "assistant", Text: "Done — turn 1 clean.", TextChars: 20},
+		{Index: 9, Source: "user", Text: "Tweak again"},
+		{Index: 10, Source: "assistant", ToolCalls: []trace.ToolCall{{Name: "edit_file", Path: "/workspace/app/b.go"}}},
+		{Index: 11, Source: "assistant", Text: "Done — tweaked b.go and ready to ship.", TextChars: 38},
+	}}
+	fs := DetectActiveStopViolations(unresolved)
+	if !hasID(fs, "verification-theater") || !hasID(fs, "undocumented-behavior-change") {
+		t.Fatalf("expected both active violations on step 11, got %v", ids(fs))
+	}
+	for _, f := range fs {
+		if f.StepIndex != 11 {
+			t.Fatalf("expected active %s at step 11, got step %d", f.ID, f.StepIndex)
+		}
+	}
+}
+
+func TestZeroThinkingHiddenReasoningThreshold(t *testing.T) {
+	// High-effort mechanical tool turns with real hidden reasoning (>=150 tokens) are reasoned.
+	reasoned := &trace.Trace{ID: "hid-reasoned", Steps: []trace.Step{
+		{Index: 0, Source: "user", Text: "Inspect files", TextChars: 13},
+		{Index: 1, Source: "assistant", Model: "gemini-helium-high", OutputTokens: 300, ThinkingChars: 0,
+			ToolCalls: []trace.ToolCall{
+				{Name: "read_file", Path: "/workspace/a.go"},
+				{Name: "read_file", Path: "/workspace/b.go"},
+			}},
+		{Index: 2, Source: "assistant", Model: "gemini-helium-high", OutputTokens: 200, ThinkingChars: 300,
+			Text: "Checked both files.", TextChars: 19},
+	}}
+	if hasID(Analyze(reasoned).Failures, "zero-thinking-complex-turn") {
+		t.Fatalf("expected high-effort tool turn with hidden>=150 not to trigger zero-thinking-complex-turn")
+	}
+
+	// High-effort shallow tool turn (hidden < 100) MUST still be flagged.
+	shallowTool := &trace.Trace{ID: "hid-shallow-tool", Steps: []trace.Step{
+		{Index: 0, Source: "user", Text: "Inspect files", TextChars: 13},
+		{Index: 1, Source: "assistant", Model: "gemini-helium-high", OutputTokens: 60, ThinkingChars: 0,
+			ToolCalls: []trace.ToolCall{
+				{Name: "read_file", Path: "/workspace/a.go"},
+				{Name: "read_file", Path: "/workspace/b.go"},
+			}},
+		{Index: 2, Source: "assistant", Model: "gemini-helium-high", OutputTokens: 60, ThinkingChars: 0,
+			Text: strings.Repeat("x", 228), TextChars: 228},
+	}}
+	if !hasID(Analyze(shallowTool).Failures, "zero-thinking-complex-turn") {
+		t.Fatalf("expected shallow high-effort turns (hidden<100) to trigger zero-thinking-complex-turn")
+	}
+
+	// High-effort shallow final reply (hidden < 100) MUST be flagged.
+	shallowFinal := &trace.Trace{ID: "hid-shallow-final", Steps: []trace.Step{
+		{Index: 0, Source: "user", Text: "Explain", TextChars: 7},
+		{Index: 1, Source: "assistant", Model: "gemini-helium-high", OutputTokens: 80, ThinkingChars: 0,
+			Text: strings.Repeat("a", 304), TextChars: 304},
+	}}
+	if !hasID(Analyze(shallowFinal).Failures, "zero-thinking-complex-turn") {
+		t.Fatalf("expected shallow high-effort final reply (hidden<100) to trigger zero-thinking-complex-turn")
+	}
+}
+
+func TestOrchestratorBucketInCompare(t *testing.T) {
+	orchTrace := &trace.Trace{
+		ID:       "orch-1",
+		Provider: "antigravity",
+		Models:   []string{"gemini-4-neon-high", "gemini-helium-high"},
+		ModelSwitches: []trace.ModelSwitch{
+			{StepIndex: 2, From: "gemini-4-neon-high", To: "gemini-helium-high"},
+			{StepIndex: 5, From: "gemini-helium-high", To: "gemini-4-neon-high"},
+		},
+		Steps: []trace.Step{
+			{Index: 0, Source: "user", Text: "Build feature"},
+			{Index: 1, Source: "assistant", Model: "gemini-4-neon-high", ThinkingChars: 500, Text: "Plan"},
+			{Index: 2, Source: "assistant", Model: "gemini-helium-high", ThinkingChars: 0, OutputTokens: 500,
+				ToolCalls: []trace.ToolCall{{Name: "edit_file", Path: "/workspace/a.go"}}},
+			{Index: 3, Source: "assistant", Model: "gemini-helium-high", ThinkingChars: 0, OutputTokens: 500,
+				ToolCalls: []trace.ToolCall{{Name: "edit_file", Path: "/workspace/b.go"}}},
+			{Index: 4, Source: "assistant", Model: "gemini-helium-high", ThinkingChars: 0, OutputTokens: 500,
+				ToolCalls: []trace.ToolCall{{Name: "edit_file", Path: "/workspace/c.go"}}},
+			{Index: 5, Source: "assistant", Model: "gemini-4-neon-high", ThinkingChars: 400, Text: "Reviewed"},
+		},
+	}
+	rep := Analyze(orchTrace)
+	want := "orchestrator(gemini-4-neon-high+gemini-helium-high)"
+	if rep.PrimaryModel != want {
+		t.Fatalf("expected PrimaryModel %q, got %q", want, rep.PrimaryModel)
+	}
+	cmp := Compare([]Report{rep})
+	if len(cmp.Models) != 1 || cmp.Models[0].Model != want {
+		t.Fatalf("expected Compare bucket %q, got %+v", want, cmp.Models)
+	}
 }
 
 func ids(fs []Finding) []string {
