@@ -6,7 +6,7 @@ mkdir -p "$dest"
 dest=$(cd "$dest" && pwd -P)
 cd "$(dirname "$0")/.."
 root=$(pwd -P)
-flags="-s -w '-X=main.stateRoot=$root/.qaunxi'"
+flags="-s -w"
 case "${1:-}" in
   --with-extensions)
     node=$(node -p 'process.execPath')
