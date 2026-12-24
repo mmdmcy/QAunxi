@@ -66,6 +66,24 @@ Antigravity's **Orchestrator** mode coordinates two models inside a single conve
 
 Orchestrator avoids both extremes: spending heavy planner tokens on mechanical edits, and executing ambiguous multi-file design on a light/medium effort budget.
 
+### Empirical thinking-depth profile in Orchestrator traces
+
+Trace audits of live Orchestrator sessions show a sharp split between planner and executor step telemetry:
+
+- **Planner (`gemini-4-neon-high`):** Emits visible summarized thinking on roughly **87%** of steps.
+- **Executor (`gemini-helium-high`):** Emits zero visible thinking on roughly **77%** of steps and roughly **92%** of final replies, often with shallow hidden compute on closing turns. Because executor turns outnumber planner turns, naive primary-model attribution blames `gemini-helium-high` alone.
+
+To keep attribution and gating accurate:
+
+- `qaunxi trace analyze` and `qaunxi trace compare` bucket multi-switch planner+executor runs (`ModelSwitches >= 2`) as `orchestrator(<planner>+<executor>)`.
+- `zero-thinking-complex-turn` treats high-effort mechanical tool turns with substantive hidden reasoning (`>= 150` estimated hidden tokens) as reasoned, while still flagging genuinely shallow tool turns and final replies (`< 100` estimated hidden tokens).
+
+### Stepped Stop and context guards
+
+- **Active-turn Stop gating:** `qaunxi hook antigravity` evaluates `DetectActiveStopViolations` against the most recent edit/code-edit rather than stale resolved turn-1 edits, and ignores scratch/temp paths (`/tmp/`, `/var/tmp/`, `/scratch/`, `*.tmp`) for documentation checks.
+- **Per-step loop-safe markers:** Blocking Stop markers are keyed by session, detector ID, and step index (`<session>__<detector>__step<N>`), so a retried step never loops while a later turn's new violation is still caught.
+- **Stepped context-rot guard:** Fires once at each crossed threshold — `180k`, `260k`, and `340k` tokens (keys `context-guard-180k`, `context-guard-260k`, `context-guard-340k`). When a session jumps straight past multiple thresholds (for example to `350k`), only the highest un-marked threshold fires and lower crossed thresholds are marked immediately. Each guard asks the agent to wrap up, record unfinished items in open items/changelog, and provide one paste-ready restart sentence for a fresh session.
+
 ## Recommended model and effort routing matrix
 
 | Task type | Recommended selection | Rationale |
