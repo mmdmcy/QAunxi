@@ -144,3 +144,54 @@ func TestHandleGenericEventFilterAndCompaction(t *testing.T) {
 		t.Fatalf("expected Stop systemMessage on compacted session, got %s (err=%v)", out2, err)
 	}
 }
+
+func TestHandleAntigravityStopUndocumentedChange(t *testing.T) {
+	dir := t.TempDir()
+	storePath := filepath.Join(dir, "playbook.json")
+	stateDir := filepath.Join(dir, "state")
+	if _, err := playbook.Pin(storePath, playbook.Case{
+		ID: "no-undoc", Kind: "failure", DetectorID: "undocumented-behavior-change", Title: "Check docs before done",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	badPath := filepath.Join(dir, "undoc.jsonl")
+	badLines := []string{
+		`{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","content":"<USER_REQUEST>\nUpdate CLI\n</USER_REQUEST>"}`,
+		`{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","model":"gemini-4-neon-high","input_tokens":5000,"cache_read_tokens":10000,"thinking":"edit","tool_calls":[{"name":"edit_file","args":{"Path":"/workspace/app/cli.go"}}]}`,
+		`{"step_index":2,"source":"MODEL","type":"PLANNER_RESPONSE","model":"gemini-4-neon-high","input_tokens":5000,"cache_read_tokens":11000,"thinking":"test","tool_calls":[{"name":"run_command","args":{"CommandLine":"go test ./..."}}]}`,
+		`{"step_index":3,"source":"MODEL","type":"GENERIC","content":"Command exited with code 0."}`,
+		`{"step_index":4,"source":"MODEL","type":"PLANNER_RESPONSE","model":"gemini-4-neon-high","input_tokens":5000,"cache_read_tokens":12000,"thinking":"done","content":"Done — CLI updated and tests pass cleanly."}`,
+	}
+	if err := os.WriteFile(badPath, []byte(strings.Join(badLines, "\n")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	payload := `{"hookEventName":"Stop","conversationId":"conv-undoc","rootConversationId":"conv-undoc","transcriptPath":"` + badPath + `","terminationReason":"NO_TOOL_CALL","fullyIdle":true,"continuationActive":false}`
+	out1, err := HandleAntigravity(strings.NewReader(payload), storePath, stateDir)
+	if err != nil || !strings.Contains(string(out1), `"continue"`) || !strings.Contains(string(out1), "undocumented-behavior-change") {
+		t.Fatalf("expected continue on undocumented-behavior-change, got %s (err=%v)", out1, err)
+	}
+	out2, err := HandleAntigravity(strings.NewReader(payload), storePath, stateDir)
+	if err != nil || !strings.Contains(string(out2), `"allow"`) {
+		t.Fatalf("expected allow on repeat stop (one-shot), got %s (err=%v)", out2, err)
+	}
+
+	goodPath := filepath.Join(dir, "docd.jsonl")
+	goodLines := []string{
+		`{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","content":"<USER_REQUEST>\nUpdate CLI\n</USER_REQUEST>"}`,
+		`{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","model":"gemini-4-neon-high","input_tokens":5000,"cache_read_tokens":10000,"thinking":"edit","tool_calls":[{"name":"edit_file","args":{"Path":"/workspace/app/cli.go"}}]}`,
+		`{"step_index":2,"source":"MODEL","type":"PLANNER_RESPONSE","model":"gemini-4-neon-high","input_tokens":5000,"cache_read_tokens":10500,"thinking":"docs","tool_calls":[{"name":"edit_file","args":{"Path":"/workspace/app/README.md"}}]}`,
+		`{"step_index":3,"source":"MODEL","type":"PLANNER_RESPONSE","model":"gemini-4-neon-high","input_tokens":5000,"cache_read_tokens":11000,"thinking":"test","tool_calls":[{"name":"run_command","args":{"CommandLine":"go test ./..."}}]}`,
+		`{"step_index":4,"source":"MODEL","type":"GENERIC","content":"Command exited with code 0."}`,
+		`{"step_index":5,"source":"MODEL","type":"PLANNER_RESPONSE","model":"gemini-4-neon-high","input_tokens":5000,"cache_read_tokens":12000,"thinking":"done","content":"Done — CLI and README updated, tests pass."}`,
+	}
+	if err := os.WriteFile(goodPath, []byte(strings.Join(goodLines, "\n")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	goodPayload := `{"hookEventName":"Stop","conversationId":"conv-docd","rootConversationId":"conv-docd","transcriptPath":"` + goodPath + `","terminationReason":"NO_TOOL_CALL","fullyIdle":true,"continuationActive":false}`
+	out3, err := HandleAntigravity(strings.NewReader(goodPayload), storePath, stateDir)
+	if err != nil || !strings.Contains(string(out3), `"allow"`) {
+		t.Fatalf("expected allow when docs updated, got %s (err=%v)", out3, err)
+	}
+}

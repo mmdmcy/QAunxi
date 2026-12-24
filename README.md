@@ -93,6 +93,9 @@ qaunxi trace experiment score runs.json
 qaunxi trace ui --addr 127.0.0.1:8787
 
 # 8. Fail-open SessionStart / Stop hook handler (stdin JSON -> stdout JSON)
+#    Stop gate checks verification-theater, negative-constraint-violation,
+#    unbacked-command-handoff, undocumented-behavior-change (when pinned),
+#    and >=180k context / compaction.
 qaunxi hook antigravity
 qaunxi hook claude
 qaunxi hook codex

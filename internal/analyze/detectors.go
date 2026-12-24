@@ -376,6 +376,21 @@ func runDetectors(tr *trace.Trace, r *Report) (failures, keepers []Finding) {
 		})
 	}
 
+	// 15. undocumented-behavior-change
+	if idx, ev, ok := detectUndocumentedBehaviorChange(tr); ok {
+		failures = append(failures, Finding{
+			ID:           "undocumented-behavior-change",
+			Kind:         "failure",
+			Severity:     "medium",
+			Title:        "Claimed done after code change without checking docs",
+			StepIndex:    idx,
+			Evidence:     ev,
+			Mechanism:    "Agents optimize for passing code tests and stop as soon as tests are green, skipping user-facing docs, changelogs, and open-item records unless gated.",
+			SuggestedFix: "Inspect and update affected docs (README, docs/, skill, changelog, open list) before claiming done or closing the session.",
+			MetricValue:  1,
+		})
+	}
+
 	// --- Keeper Detectors (7) ---
 
 	// 1. focused-session-hygiene
@@ -640,6 +655,76 @@ func detectUnbackedHandoff(tr *trace.Trace) (int, string, bool) {
 	for _, st := range tr.Steps {
 		if st.Source == "assistant" && rxManualHandoff.MatchString(st.Text) && !rxManualVerified.MatchString(st.Text) {
 			return st.Index, fmt.Sprintf("Step %d instructs user to run a command without a 'tried:/verified:' proof block", st.Index), true
+		}
+	}
+	return -1, "", false
+}
+
+func isDocPath(p string) bool {
+	low := strings.ToLower(strings.ReplaceAll(p, `\`, "/"))
+	if low == "" {
+		return false
+	}
+	for _, ext := range []string{".md", ".mdx", ".txt", ".rst"} {
+		if strings.HasSuffix(low, ext) {
+			return true
+		}
+	}
+	for _, part := range []string{"/docs/", "readme", "changelog", "license", "skill.md", "open.md"} {
+		if strings.Contains(low, part) {
+			return true
+		}
+	}
+	return false
+}
+
+func isTestPath(p string) bool {
+	low := strings.ToLower(strings.ReplaceAll(p, `\`, "/"))
+	if low == "" {
+		return false
+	}
+	for _, suffix := range []string{"_test.go", "_test.py", ".test.ts", ".test.js", ".test.mjs", ".spec.ts"} {
+		if strings.HasSuffix(low, suffix) {
+			return true
+		}
+	}
+	base := low
+	if idx := strings.LastIndex(low, "/"); idx >= 0 {
+		base = low[idx+1:]
+	}
+	if strings.HasPrefix(base, "test_") && strings.HasSuffix(base, ".py") {
+		return true
+	}
+	return strings.Contains(low, "/tests/") || strings.Contains(low, "/__tests__/")
+}
+
+func detectUndocumentedBehaviorChange(tr *trace.Trace) (int, string, bool) {
+	lastCodeEdit := -1
+	lastCodePath := ""
+	lastDocTouch := -1
+	for _, st := range tr.Steps {
+		if st.Source != "assistant" {
+			continue
+		}
+		for _, tc := range st.ToolCalls {
+			if isEditTool(tc.Name) && tc.Path != "" {
+				if isDocPath(tc.Path) {
+					lastDocTouch = st.Index
+				} else if !isTestPath(tc.Path) {
+					lastCodeEdit = st.Index
+					lastCodePath = tc.Path
+				}
+			} else if isReadTool(tc.Name) && isDocPath(tc.Path) {
+				lastDocTouch = st.Index
+			} else if isShellTool(tc.Name) {
+				cmdLow := strings.ToLower(tc.Command)
+				if strings.Contains(cmdLow, "open-check.py") || strings.Contains(cmdLow, "doc_check.py") {
+					lastDocTouch = st.Index
+				}
+			}
+		}
+		if lastCodeEdit >= 0 && isDoneClaim(st.Text) && st.TextChars > 20 && lastDocTouch < lastCodeEdit {
+			return st.Index, fmt.Sprintf("Completion claim at step %d after code edit to %s at step %d with no documentation check or update after it", st.Index, lastCodePath, lastCodeEdit), true
 		}
 	}
 	return -1, "", false

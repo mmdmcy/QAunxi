@@ -107,8 +107,9 @@ qaunxi trace ui --addr 127.0.0.1:8787
 
 Wire `qaunxi hook antigravity` for `SessionStart` (warns on `-low`/`-medium`
 default models) and `Stop` (one-shot gate on `verification-theater`,
-`negative-constraint-violation`, `unbacked-command-handoff`, and context >=
-180k tokens). Key rules learned from traces:
+`negative-constraint-violation`, `unbacked-command-handoff`,
+`undocumented-behavior-change` when pinned, and context >= 180k tokens). Key
+rules learned from traces:
 
 - Prefer Orchestrator (High planner + High executor) or explicit High/xhigh
   effort over `medium` defaults for multi-step work.

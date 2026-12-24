@@ -86,7 +86,7 @@ const localTimezone = Intl.DateTimeFormat().resolvedOptions().timeZone ?? "UTC";
 const program: CommandSpec = {
   name: "qaunxi",
   description: "Outside QA layer for AI coding agents and AI-built software.",
-  version: "0.2.1",
+  version: "0.2.2",
   helpAfter: helpFooter,
   commands: [
     {

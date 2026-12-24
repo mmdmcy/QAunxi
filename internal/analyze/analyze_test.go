@@ -331,6 +331,55 @@ func TestAllKeeperDetectorsAndCleanTrace(t *testing.T) {
 	}
 }
 
+func TestUndocumentedBehaviorChangeDetector(t *testing.T) {
+	// Failing case: code edit + passing test + done claim with zero doc check/edit.
+	bad := &trace.Trace{ID: "undoc-bad", Steps: []trace.Step{
+		{Index: 0, Source: "user", Text: "Add scrollback exit"},
+		{Index: 1, Source: "assistant", Model: "demo-high", ThinkingChars: 100,
+			ToolCalls: []trace.ToolCall{{Name: "edit_file", Path: "/workspace/app/main.go"}}},
+		{Index: 2, Source: "assistant", Model: "demo-high", ThinkingChars: 100,
+			ToolCalls: []trace.ToolCall{{Name: "run_command", Command: "go test ./..."}}},
+		{Index: 3, Source: "tool", ExitCode: intp(0), Text: "ok"},
+		{Index: 4, Source: "assistant", Model: "demo-high", ThinkingChars: 100,
+			Text: "Done — everything is fixed and ready to close.", TextChars: 46},
+	}}
+	if rep := Analyze(bad); !hasID(rep.Failures, "undocumented-behavior-change") {
+		t.Fatalf("expected undocumented-behavior-change, got %v", ids(rep.Failures))
+	}
+
+	// Passing case 1: code edit followed by doc check/edit before done claim.
+	goodDoc := &trace.Trace{ID: "undoc-good-doc", Steps: []trace.Step{
+		{Index: 0, Source: "user", Text: "Add scrollback exit"},
+		{Index: 1, Source: "assistant", Model: "demo-high", ThinkingChars: 100,
+			ToolCalls: []trace.ToolCall{{Name: "edit_file", Path: "/workspace/app/main.go"}}},
+		{Index: 2, Source: "assistant", Model: "demo-high", ThinkingChars: 100,
+			ToolCalls: []trace.ToolCall{{Name: "read_file", Path: "/workspace/app/README.md"}}},
+		{Index: 3, Source: "assistant", Model: "demo-high", ThinkingChars: 100,
+			ToolCalls: []trace.ToolCall{{Name: "run_command", Command: "go test ./..."}}},
+		{Index: 4, Source: "tool", ExitCode: intp(0), Text: "ok"},
+		{Index: 5, Source: "assistant", Model: "demo-high", ThinkingChars: 100,
+			Text: "Done — code verified and README checked.", TextChars: 40},
+	}}
+	if rep := Analyze(goodDoc); hasID(rep.Failures, "undocumented-behavior-change") {
+		t.Fatalf("unexpected undocumented-behavior-change after doc check: %v", ids(rep.Failures))
+	}
+
+	// Passing case 2: test-only edit.
+	goodTestOnly := &trace.Trace{ID: "undoc-test-only", Steps: []trace.Step{
+		{Index: 0, Source: "user", Text: "Add unit test"},
+		{Index: 1, Source: "assistant", Model: "demo-high", ThinkingChars: 100,
+			ToolCalls: []trace.ToolCall{{Name: "edit_file", Path: "/workspace/app/main_test.go"}}},
+		{Index: 2, Source: "assistant", Model: "demo-high", ThinkingChars: 100,
+			ToolCalls: []trace.ToolCall{{Name: "run_command", Command: "go test ./..."}}},
+		{Index: 3, Source: "tool", ExitCode: intp(0), Text: "ok"},
+		{Index: 4, Source: "assistant", Model: "demo-high", ThinkingChars: 100,
+			Text: "Done — new regression test passes cleanly.", TextChars: 42},
+	}}
+	if rep := Analyze(goodTestOnly); hasID(rep.Failures, "undocumented-behavior-change") {
+		t.Fatalf("unexpected undocumented-behavior-change on test-only edit: %v", ids(rep.Failures))
+	}
+}
+
 func ids(fs []Finding) []string {
 	out := make([]string, len(fs))
 	for i, f := range fs {

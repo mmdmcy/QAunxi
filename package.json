@@ -1,6 +1,6 @@
 {
   "name": "qaunxi",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "Outside QA layer for Codex and AI-built software.",
   "type": "module",
   "main": "./src/index.ts",

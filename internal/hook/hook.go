@@ -119,11 +119,12 @@ func handleAGYStop(in AntigravityInput, storePath, stateDir string) ([]byte, err
 		sessKey = sanitizeKey(rep.SessionID)
 	}
 
-	// Blocking regressions: verification-theater, negative-constraint-violation, unbacked-command-handoff.
+	// Blocking regressions: verification-theater, negative-constraint-violation, unbacked-command-handoff, undocumented-behavior-change.
 	blockSet := map[string]bool{
 		"verification-theater":          true,
 		"negative-constraint-violation": true,
 		"unbacked-command-handoff":      true,
+		"undocumented-behavior-change":  true,
 	}
 	pinnedFailDet := map[string]bool{}
 	for _, c := range store.Cases {

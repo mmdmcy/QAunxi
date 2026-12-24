@@ -2,7 +2,7 @@
 # Cross-compile standalone pure-Go qaunxi release binaries and checksums.
 set -eu
 
-version=${1:-v0.2.1}
+version=${1:-v0.2.2}
 out=${2:-dist/release}
 
 cd "$(dirname "$0")/.."
