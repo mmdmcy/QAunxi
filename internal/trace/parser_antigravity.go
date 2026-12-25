@@ -143,6 +143,7 @@ func ParseAntigravity(path string, opts ParseOptions) (*Trace, error) {
 					step.ExitCode = &code
 				}
 			}
+			step.RawChars = len(rawContent)
 			clean, n := Redact(rawContent, opts)
 			tr.RedactedSecrets += n
 			step.Text = Truncate(clean, 2000)

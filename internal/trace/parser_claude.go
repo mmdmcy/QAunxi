@@ -44,13 +44,14 @@ func ParseClaude(path string, opts ParseOptions) (*Trace, error) {
 					switch asStr(bm["type"]) {
 					case "tool_result":
 						out := joinContentBlocks(bm["content"])
+						rawLen := len(out)
 						clean, n := Redact(out, opts)
 						tr.RedactedSecrets += n
 						clean = Truncate(clean, 2000)
 						isErr, _ := bm["is_error"].(bool)
 						tr.Steps = append(tr.Steps, Step{
 							Index: idx, Timestamp: ts, Source: "tool", RawType: "tool_result",
-							Text: clean, TextChars: len(clean), IsError: isErr,
+							Text: clean, TextChars: len(clean), RawChars: rawLen, IsError: isErr,
 						})
 						idx++
 					case "text":

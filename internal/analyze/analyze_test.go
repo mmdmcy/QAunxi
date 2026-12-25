@@ -2,8 +2,10 @@ package analyze
 
 import (
 	"fmt"
+	"math"
 	"strings"
 	"testing"
+	"time"
 
 	"qaunxi/internal/trace"
 )
@@ -658,6 +660,79 @@ func TestVerifyCommandSplittingAndShortClaims(t *testing.T) {
 	}
 	if !hasID(DetectActiveStopViolations(shortDone), "verification-theater") {
 		t.Fatalf("expected active verification-theater on bare Done!, got %v", ids(DetectActiveStopViolations(shortDone)))
+	}
+}
+
+func TestCostEstimationAndEfficiencyDetectors(t *testing.T) {
+	// Gemini 4 Neon: $3.00/1M in, $0.15/1M cache, $15.00/1M out.
+	u, c, o, nc, ok := EstimateStepCost("gemini-4-neon-high", 100000, 900000, 10000)
+	if !ok {
+		t.Fatal("expected gemini-4-neon-high to be recognized")
+	}
+	if math.Abs(u-0.30) > 1e-6 || math.Abs(c-0.135) > 1e-6 || math.Abs(o-0.15) > 1e-6 || math.Abs(nc-3.15) > 1e-6 {
+		t.Fatalf("unexpected neon cost: u=%f c=%f o=%f nc=%f", u, c, o, nc)
+	}
+
+	// Gemini 3.1 Pro >200k tier: $4.00/1M in, $0.40/1M cache, $18.00/1M out.
+	u2, c2, o2, _, ok2 := EstimateStepCost("gemini-3.1-pro-preview", 100000, 150000, 10000)
+	if !ok2 || math.Abs(u2-0.40) > 1e-6 || math.Abs(c2-0.06) > 1e-6 || math.Abs(o2-0.18) > 1e-6 {
+		t.Fatalf("unexpected 3.1-pro >200k cost: ok=%v u=%f c=%f o=%f", ok2, u2, c2, o2)
+	}
+
+	if _, _, _, _, okU := EstimateStepCost("custom-unknown-model", 1000, 2000, 500); okU {
+		t.Fatal("expected unknown model to return known=false")
+	}
+
+	// Positive cache-invalidation-spike (model switch + >5m idle gap) and tool-output-bloat.
+	t0 := time.Date(2026, 12, 25, 10, 0, 0, 0, time.UTC)
+	bad := &trace.Trace{
+		ID: "inefficient",
+		Steps: []trace.Step{
+			{Index: 0, Source: "user", Text: "Refactor module"},
+			{Index: 1, Timestamp: t0, Source: "assistant", Model: "gemini-4-neon-high", InputTokens: 15000, CacheReadTokens: 120000, ContextTokens: 135000, OutputTokens: 1000, ThinkingChars: 300},
+			{Index: 2, Timestamp: t0.Add(time.Minute), Source: "tool", RawChars: 50000, TextChars: 2000},
+			{Index: 3, Timestamp: t0.Add(2 * time.Minute), Source: "assistant", Model: "gemini-helium-high", InputTokens: 120000, CacheReadTokens: 30000, ContextTokens: 150000, OutputTokens: 800, ThinkingChars: 200},
+			{Index: 4, Timestamp: t0.Add(2 * time.Hour), Source: "assistant", Model: "gemini-helium-high", InputTokens: 110000, CacheReadTokens: 40000, ContextTokens: 150000, OutputTokens: 700, ThinkingChars: 200},
+		},
+	}
+	repBad := Analyze(bad)
+	if !hasID(repBad.Failures, "cache-invalidation-spike") {
+		t.Fatalf("expected cache-invalidation-spike, got %v", ids(repBad.Failures))
+	}
+	if !hasID(repBad.Failures, "tool-output-bloat") {
+		t.Fatalf("expected tool-output-bloat, got %v", ids(repBad.Failures))
+	}
+	if repBad.Metrics.EstCostUSD <= 0 || repBad.Metrics.CacheMissSpikes != 2 {
+		t.Fatalf("expected positive cost and 2 spikes, got cost=%f spikes=%d", repBad.Metrics.EstCostUSD, repBad.Metrics.CacheMissSpikes)
+	}
+	cmp := Compare([]Report{repBad})
+	if len(cmp.Models) != 1 || cmp.Models[0].TotalEstCostUSD <= 0 {
+		t.Fatalf("expected compare cost aggregation, got %+v", cmp.Models)
+	}
+
+	// Clean short session and subagent with large output must not trigger false positives.
+	clean := &trace.Trace{
+		ID: "clean-short",
+		Steps: []trace.Step{
+			{Index: 0, Source: "user", Text: "Quick check"},
+			{Index: 1, Timestamp: t0, Source: "assistant", Model: "gemini-4-neon-high", InputTokens: 12000, CacheReadTokens: 0, OutputTokens: 400, ThinkingChars: 200},
+			{Index: 2, Timestamp: t0.Add(10 * time.Second), Source: "tool", RawChars: 4000, TextChars: 2000},
+			{Index: 3, Timestamp: t0.Add(20 * time.Second), Source: "assistant", Model: "gemini-4-neon-high", InputTokens: 2000, CacheReadTokens: 14000, OutputTokens: 300, ThinkingChars: 150},
+		},
+	}
+	repClean := Analyze(clean)
+	if hasID(repClean.Failures, "cache-invalidation-spike") || hasID(repClean.Failures, "tool-output-bloat") {
+		t.Fatalf("unexpected efficiency detector on clean trace: %v", ids(repClean.Failures))
+	}
+	sub := &trace.Trace{
+		ID:         "sub-big-read",
+		IsSubagent: true,
+		Steps: []trace.Step{
+			{Index: 0, Source: "tool", RawChars: 60000, TextChars: 2000},
+		},
+	}
+	if hasID(Analyze(sub).Failures, "tool-output-bloat") {
+		t.Fatal("subagent must not trigger tool-output-bloat")
 	}
 }
 

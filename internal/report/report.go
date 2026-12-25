@@ -28,6 +28,14 @@ func FormatAnalyzeText(r analyze.Report) string {
 		m.TotalSteps, m.UserTurns, m.AssistantSteps, m.ToolCallCount, m.ToolErrorCount)
 	fmt.Fprintf(&b, "Context:  peak %s tok | compactions %d | cache %.1f%% | out avg %d tok\n",
 		fmtTokens(m.MaxContextTokens), m.CompactionCount, m.CacheHitRatio*100, m.AvgOutputTokens)
+	if m.EstCostUSD > 0 {
+		fmt.Fprintf(&b, "Cost:     est $%.2f (uncached $%.2f | cache $%.2f | out $%.2f | saved $%.2f)",
+			m.EstCostUSD, m.EstUncachedInputCostUSD, m.EstCacheReadCostUSD, m.EstOutputCostUSD, m.EstCacheSavedUSD)
+		if m.CacheMissSpikes > 0 {
+			fmt.Fprintf(&b, " | %d cold-prefill spike(s)", m.CacheMissSpikes)
+		}
+		b.WriteByte('\n')
+	}
 	fmt.Fprintf(&b, "Thinking: %d/%d steps (%.0f%%) | avg %d chars | est hidden avg %d tok (%d <50) | dup reads %d | frustration %d\n",
 		m.ThinkingSteps, m.AssistantSteps, m.ThinkingCoverage*100, m.AvgThinkingChars, m.AvgHiddenThinkingTokens, m.ShallowThinkingSteps, m.DuplicateReads, m.FrustrationTurns)
 
@@ -60,6 +68,10 @@ func FormatMarkdown(r analyze.Report) string {
 	fmt.Fprintf(&b, "- **Peak context**: %s tokens (%d compactions)\n", fmtTokens(m.MaxContextTokens), m.CompactionCount)
 	fmt.Fprintf(&b, "- **Thinking coverage**: %.0f%% (%d/%d steps, avg %d chars, est hidden avg %d tok, %d `<50` tok)\n", m.ThinkingCoverage*100, m.ThinkingSteps, m.AssistantSteps, m.AvgThinkingChars, m.AvgHiddenThinkingTokens, m.ShallowThinkingSteps)
 	fmt.Fprintf(&b, "- **Prefix cache hit**: %.1f%%\n", m.CacheHitRatio*100)
+	if m.EstCostUSD > 0 {
+		fmt.Fprintf(&b, "- **Estimated API-equivalent cost**: $%.2f (uncached $%.2f, cache $%.2f, output $%.2f, saved $%.2f, %d cold-prefill spike(s))\n",
+			m.EstCostUSD, m.EstUncachedInputCostUSD, m.EstCacheReadCostUSD, m.EstOutputCostUSD, m.EstCacheSavedUSD, m.CacheMissSpikes)
+	}
 	fmt.Fprintf(&b, "- **Tools / errors / duplicate reads**: %d / %d / %d\n\n", m.ToolCallCount, m.ToolErrorCount, m.DuplicateReads)
 
 	b.WriteString("## Failures\n\n")
@@ -86,13 +98,13 @@ func FormatMarkdown(r analyze.Report) string {
 // FormatCompareText renders model-level aggregation as a plain table.
 func FormatCompareText(c analyze.CompareResult) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "%-30s %5s %6s %7s %7s %8s %7s %5s %5s\n",
-		"MODEL", "SESS", "STEPS", "HEALTH", "CACHE", "OUT_AVG", "THINK%", "COMP", "FRUST")
+	fmt.Fprintf(&b, "%-30s %5s %6s %7s %7s %8s %7s %9s %5s %5s\n",
+		"MODEL", "SESS", "STEPS", "HEALTH", "CACHE", "OUT_AVG", "THINK%", "EST_USD", "COMP", "FRUST")
 	for _, ms := range c.Models {
-		fmt.Fprintf(&b, "%-30s %5d %6d %6.1f  %6.1f%% %8.0f %6.0f%% %5d %5d\n",
+		fmt.Fprintf(&b, "%-30s %5d %6d %6.1f  %6.1f%% %8.0f %6.0f%% %9s %5d %5d\n",
 			ms.Model, ms.Sessions, ms.AssistantSteps, ms.AvgHealthScore,
 			ms.AvgCacheHitRatio*100, ms.AvgOutputTokens, ms.AvgThinkingCov*100,
-			ms.TotalCompactions, ms.TotalFrustrations)
+			fmt.Sprintf("$%.2f", ms.TotalEstCostUSD), ms.TotalCompactions, ms.TotalFrustrations)
 	}
 	if len(c.Recommendations) > 0 {
 		b.WriteString("\nRecommendations:\n")

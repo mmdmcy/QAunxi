@@ -15,10 +15,13 @@ type ModelSummary struct {
 	AvgOutputTokens    float64 `json:"avg_output_tokens"`
 	AvgThinkingChars   float64 `json:"avg_thinking_chars"`
 	AvgThinkingCov     float64 `json:"avg_thinking_coverage"`
-	TotalCompactions   int     `json:"total_compactions"`
-	TotalFrustrations  int     `json:"total_frustrations"`
-	TotalToolErrors    int     `json:"total_tool_errors"`
-	TotalDuplicateRead int     `json:"total_duplicate_reads"`
+	TotalCompactions     int     `json:"total_compactions"`
+	TotalFrustrations    int     `json:"total_frustrations"`
+	TotalToolErrors      int     `json:"total_tool_errors"`
+	TotalDuplicateRead   int     `json:"total_duplicate_reads"`
+	TotalEstCostUSD      float64 `json:"total_est_cost_usd,omitempty"`
+	AvgCostPerSessionUSD float64 `json:"avg_cost_per_session_usd,omitempty"`
+	TotalCacheMissSpikes int     `json:"total_cache_miss_spikes,omitempty"`
 }
 
 // CompareResult summarizes model-level performance plus data-driven routing guidance.
@@ -42,6 +45,8 @@ func Compare(reports []Report) CompareResult {
 		frust     int
 		errs      int
 		dups      int
+		costUSD   float64
+		spikes    int
 	}
 	groups := map[string]*acc{}
 	for _, r := range reports {
@@ -66,6 +71,8 @@ func Compare(reports []Report) CompareResult {
 		a.frust += r.Metrics.FrustrationTurns
 		a.errs += r.Metrics.ToolErrorCount
 		a.dups += r.Metrics.DuplicateReads
+		a.costUSD += r.Metrics.EstCostUSD
+		a.spikes += r.Metrics.CacheMissSpikes
 	}
 
 	var out CompareResult
@@ -80,8 +87,11 @@ func Compare(reports []Report) CompareResult {
 			AvgThinkingCov:     a.thinkCov / float64(max(1, a.steps)),
 			TotalCompactions:   a.compact,
 			TotalFrustrations:  a.frust,
-			TotalToolErrors:    a.errs,
-			TotalDuplicateRead: a.dups,
+			TotalToolErrors:      a.errs,
+			TotalDuplicateRead:   a.dups,
+			TotalEstCostUSD:      a.costUSD,
+			AvgCostPerSessionUSD: a.costUSD / float64(max(1, a.sessions)),
+			TotalCacheMissSpikes: a.spikes,
 		}
 		if a.cacheIn+a.cacheRead > 0 {
 			ms.AvgCacheHitRatio = float64(a.cacheRead) / float64(a.cacheIn+a.cacheRead)
@@ -104,6 +114,12 @@ func Compare(reports []Report) CompareResult {
 		}
 		if ms.TotalDuplicateRead >= 10 {
 			out.Recommendations = append(out.Recommendations, fmt.Sprintf("%s had %d redundant file reads; delegate bounded reads or use a higher-discipline executor model.", ms.Model, ms.TotalDuplicateRead))
+		}
+		if ms.AvgCostPerSessionUSD >= 5.0 {
+			out.Recommendations = append(out.Recommendations, fmt.Sprintf("%s averaged $%.2f/session API-equivalent ($%.2f total); wrap up sessions before 180k tokens and isolate heavy reads in subagents.", ms.Model, ms.AvgCostPerSessionUSD, ms.TotalEstCostUSD))
+		}
+		if ms.TotalCacheMissSpikes >= 5 {
+			out.Recommendations = append(out.Recommendations, fmt.Sprintf("%s hit %d cold-prefill cache-miss spike(s); avoid idle resumes past 200k and minimize mid-session model switches.", ms.Model, ms.TotalCacheMissSpikes))
 		}
 	}
 	return out

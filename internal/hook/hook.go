@@ -183,7 +183,7 @@ func handleAGYStop(in AntigravityInput, storePath, stateDir string) ([]byte, err
 				writeMarker(stateDir, sessKey+"__"+th.key)
 			}
 			kTok := float64(rep.Metrics.MaxContextTokens) / 1000.0
-			msg := fmt.Sprintf("qaunxi context guard: session reached %.1fk tokens (%d compaction(s), >%s rot zone). Wrap up now, record unfinished items in your open items/changelog, and give one paste-ready restart sentence for a fresh session.", kTok, rep.Metrics.CompactionCount, highest.label)
+			msg := fmt.Sprintf("qaunxi context guard: session reached %.1fk tokens (%d compaction(s), >%s rot zone%s). Wrap up now, record unfinished items in your open items/changelog, and give one paste-ready restart sentence for a fresh session.", kTok, rep.Metrics.CompactionCount, highest.label, formatCostTelemetry(rep.Metrics))
 			if !vr.Clean {
 				msg += fmt.Sprintf(" (playbook: %d regressed, %d drifted)", vr.Regressed, vr.Drifted)
 			}
@@ -197,7 +197,7 @@ func handleAGYStop(in AntigravityInput, storePath, stateDir string) ([]byte, err
 		if !hasMarker(stateDir, key) && !alreadyAdvisedFreshSession(tr) {
 			writeMarker(stateDir, key)
 			kTok := float64(rep.Metrics.MaxContextTokens) / 1000.0
-			msg := fmt.Sprintf("qaunxi context guard: session reached %.1fk tokens (%d compaction(s), >180k rot zone). Wrap up now, record unfinished items in your open items/changelog, and give one paste-ready restart sentence for a fresh session.", kTok, rep.Metrics.CompactionCount)
+			msg := fmt.Sprintf("qaunxi context guard: session reached %.1fk tokens (%d compaction(s), >180k rot zone%s). Wrap up now, record unfinished items in your open items/changelog, and give one paste-ready restart sentence for a fresh session.", kTok, rep.Metrics.CompactionCount, formatCostTelemetry(rep.Metrics))
 			if !vr.Clean {
 				msg += fmt.Sprintf(" (playbook: %d regressed, %d drifted)", vr.Regressed, vr.Drifted)
 			}
@@ -206,9 +206,36 @@ func handleAGYStop(in AntigravityInput, storePath, stateDir string) ([]byte, err
 				"reason":   msg,
 			})
 		}
+	} else if rep.Metrics.EstCostUSD >= 5.0 || (rep.Metrics.CacheMissSpikes >= 3 && (rep.Metrics.ModelSwitchUncachedTokens+rep.Metrics.IdleEvictionUncachedTokens) >= 300000) {
+		key := sessKey + "__cache-cost-guard"
+		if !hasMarker(stateDir, key) && !alreadyAdvisedFreshSession(tr) {
+			writeMarker(stateDir, key)
+			msg := fmt.Sprintf("qaunxi cost guard: session burned est $%.2f (cache %.1f%%, %d cold-prefill spike(s)). Wrap up cleanly or start a fresh session to avoid repeated uncached prefills.", rep.Metrics.EstCostUSD, rep.Metrics.CacheHitRatio*100, rep.Metrics.CacheMissSpikes)
+			return json.Marshal(map[string]string{
+				"decision": "continue",
+				"reason":   msg,
+			})
+		}
 	}
 
 	return allow, nil
+}
+
+func formatCostTelemetry(m analyze.Metrics) string {
+	var parts []string
+	if m.EstCostUSD > 0 {
+		parts = append(parts, fmt.Sprintf("est $%.2f", m.EstCostUSD))
+	}
+	if m.TotalInputTokens+m.TotalCacheTokens > 0 {
+		parts = append(parts, fmt.Sprintf("cache %.1f%%", m.CacheHitRatio*100))
+	}
+	if m.CacheMissSpikes > 0 {
+		parts = append(parts, fmt.Sprintf("%d cold-prefill spike(s)", m.CacheMissSpikes))
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return ", " + strings.Join(parts, ", ")
 }
 
 // HandleGeneric handles Claude Code and Codex SessionStart/Stop hook payloads.

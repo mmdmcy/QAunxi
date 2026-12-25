@@ -169,12 +169,13 @@ func ParseCodex(path string, opts ParseOptions) (*Trace, error) {
 						}
 					}
 				}
+				rawLen := len(out)
 				clean, n := Redact(out, opts)
 				tr.RedactedSecrets += n
 				clean = Truncate(clean, 2000)
 				st := Step{
 					Index: idx, Timestamp: ts, Source: "tool", RawType: pType,
-					Text: clean, TextChars: len(clean), ExitCode: exitPtr,
+					Text: clean, TextChars: len(clean), RawChars: rawLen, ExitCode: exitPtr,
 				}
 				if exitPtr != nil && *exitPtr != 0 {
 					st.IsError = true

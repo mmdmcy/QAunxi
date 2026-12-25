@@ -430,6 +430,61 @@ func TestHandleAntigravityStopChainedEchoAndShortDone(t *testing.T) {
 	}
 }
 
+func TestHandleAntigravityCostAndContextGuards(t *testing.T) {
+	dir := t.TempDir()
+	storePath := filepath.Join(dir, "pb.json")
+	stateDir := filepath.Join(dir, "state")
+
+	writeTrace := func(name string, lines []string) string {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	stopReq := func(conv, path string) string {
+		return `{"hookEventName":"Stop","conversationId":"` + conv + `","rootConversationId":"` + conv + `","transcriptPath":"` + path + `","terminationReason":"NO_TOOL_CALL","fullyIdle":true,"continuationActive":false}`
+	}
+
+	// Context guard includes est cost and cache hit telemetry.
+	ctxPath := writeTrace("ctx-cost.jsonl", []string{
+		`{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","content":"<USER_REQUEST>\nAudit\n</USER_REQUEST>"}`,
+		`{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","model":"gemini-4-neon-high","input_tokens":10000,"cache_read_tokens":185000,"output_tokens":500,"thinking":"done","content":"Summary complete."}`,
+	})
+	outCtx, err := HandleAntigravity(strings.NewReader(stopReq("conv-ctx-cost", ctxPath)), storePath, stateDir)
+	if err != nil || !strings.Contains(string(outCtx), "est $") || !strings.Contains(string(outCtx), "cache ") {
+		t.Fatalf("expected cost/cache telemetry in context guard, got %s (err=%v)", outCtx, err)
+	}
+
+	// Below 180k context, repeated cold-prefill spikes trigger one-shot cache-cost-guard.
+	spikePath := writeTrace("spike.jsonl", []string{
+		`{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","content":"<USER_REQUEST>\nWork\n</USER_REQUEST>"}`,
+		`{"step_index":1,"created_at":"2026-12-25T10:00:00Z","source":"MODEL","type":"PLANNER_RESPONSE","model":"gemini-4-neon-high","input_tokens":12000,"cache_read_tokens":100000,"output_tokens":500,"thinking":"a"}`,
+		`{"step_index":2,"created_at":"2026-12-25T10:01:00Z","source":"MODEL","type":"PLANNER_RESPONSE","model":"gemini-helium-high","input_tokens":110000,"cache_read_tokens":10000,"output_tokens":500,"thinking":"b"}`,
+		`{"step_index":3,"created_at":"2026-12-25T10:02:00Z","source":"MODEL","type":"PLANNER_RESPONSE","model":"gemini-4-neon-high","input_tokens":115000,"cache_read_tokens":10000,"output_tokens":500,"thinking":"c"}`,
+		`{"step_index":4,"created_at":"2026-12-25T12:00:00Z","source":"MODEL","type":"PLANNER_RESPONSE","model":"gemini-4-neon-high","input_tokens":120000,"cache_read_tokens":10000,"output_tokens":500,"thinking":"d","content":"Ready."}`,
+	})
+	outSpike, err := HandleAntigravity(strings.NewReader(stopReq("conv-spike", spikePath)), storePath, stateDir)
+	if err != nil || !strings.Contains(string(outSpike), `"continue"`) || !strings.Contains(string(outSpike), "qaunxi cost guard") {
+		t.Fatalf("expected continue with cost guard on spikes, got %s (err=%v)", outSpike, err)
+	}
+	// Repeat on same conversation must allow (one-shot marker).
+	outSpike2, err := HandleAntigravity(strings.NewReader(stopReq("conv-spike", spikePath)), storePath, stateDir)
+	if err != nil || !strings.Contains(string(outSpike2), `"allow"`) {
+		t.Fatalf("expected allow on repeat cost guard, got %s (err=%v)", outSpike2, err)
+	}
+
+	// Clean low-cost session allows.
+	cleanPath := writeTrace("clean-cost.jsonl", []string{
+		`{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","content":"<USER_REQUEST>\nQuick\n</USER_REQUEST>"}`,
+		`{"step_index":1,"created_at":"2026-12-25T10:00:00Z","source":"MODEL","type":"PLANNER_RESPONSE","model":"gemini-4-neon-high","input_tokens":10000,"cache_read_tokens":20000,"output_tokens":300,"thinking":"ok","content":"All clear."}`,
+	})
+	outClean, err := HandleAntigravity(strings.NewReader(stopReq("conv-clean-cost", cleanPath)), storePath, stateDir)
+	if err != nil || !strings.Contains(string(outClean), `"allow"`) {
+		t.Fatalf("expected allow on clean low-cost session, got %s (err=%v)", outClean, err)
+	}
+}
+
 func jsonNum(n int) string {
 	b, _ := json.Marshal(n)
 	return string(b)

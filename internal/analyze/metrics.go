@@ -5,6 +5,7 @@ import (
 	"math"
 	"sort"
 	"strings"
+	"time"
 
 	"qaunxi/internal/trace"
 )
@@ -39,13 +40,23 @@ type Metrics struct {
 	UserTurns         int            `json:"user_turns"`
 	AssistantSteps    int            `json:"assistant_steps"`
 	ToolSteps         int            `json:"tool_steps"`
-	TotalInputTokens  int64          `json:"total_input_tokens"`
-	TotalCacheTokens  int64          `json:"total_cache_tokens"`
-	TotalOutputTokens int64          `json:"total_output_tokens"`
-	CacheHitRatio     float64        `json:"cache_hit_ratio"`
-	MaxContextTokens  int64          `json:"max_context_tokens"`
-	AvgOutputTokens   int64          `json:"avg_output_tokens"`
-	CompactionCount   int            `json:"compaction_count"`
+	TotalInputTokens           int64          `json:"total_input_tokens"`
+	TotalCacheTokens           int64          `json:"total_cache_tokens"`
+	TotalOutputTokens          int64          `json:"total_output_tokens"`
+	CacheHitRatio              float64        `json:"cache_hit_ratio"`
+	MaxContextTokens           int64          `json:"max_context_tokens"`
+	AvgOutputTokens            int64          `json:"avg_output_tokens"`
+	EstCostUSD                 float64        `json:"est_cost_usd,omitempty"`
+	EstUncachedInputCostUSD    float64        `json:"est_uncached_input_cost_usd,omitempty"`
+	EstCacheReadCostUSD        float64        `json:"est_cache_read_cost_usd,omitempty"`
+	EstOutputCostUSD           float64        `json:"est_output_cost_usd,omitempty"`
+	EstCacheSavedUSD           float64        `json:"est_cache_saved_usd,omitempty"`
+	CacheMissSpikes            int            `json:"cache_miss_spikes,omitempty"`
+	ModelSwitchUncachedTokens  int64          `json:"model_switch_uncached_tokens,omitempty"`
+	IdleEvictionUncachedTokens int64          `json:"idle_eviction_uncached_tokens,omitempty"`
+	LargestToolOutputChars     int            `json:"largest_tool_output_chars,omitempty"`
+	BloatedToolOutputs         int            `json:"bloated_tool_outputs,omitempty"`
+	CompactionCount            int            `json:"compaction_count"`
 	ThinkingSteps           int            `json:"thinking_steps"`
 	EmptyThinkSteps         int            `json:"empty_think_steps"`
 	ThinkingCoverage        float64        `json:"thinking_coverage"`
@@ -147,6 +158,9 @@ func Analyze(tr *trace.Trace) Report {
 	var thinkSum int64
 	var hiddenThinkSum int64
 	var prevCtx int64
+	var prevAsstModel string
+	var prevAsstTS time.Time
+	seenFirstAsst := false
 	serialStreak := 0
 	seenAssistant := false
 
@@ -178,6 +192,16 @@ func Analyze(tr *trace.Trace) Report {
 			if st.IsError {
 				m.ToolErrorCount++
 			}
+			sz := st.RawChars
+			if sz == 0 {
+				sz = st.TextChars
+			}
+			if sz > m.LargestToolOutputChars {
+				m.LargestToolOutputChars = sz
+			}
+			if sz >= 24000 {
+				m.BloatedToolOutputs++
+			}
 		case "assistant":
 			seenAssistant = true
 			m.AssistantSteps++
@@ -187,6 +211,32 @@ func Analyze(tr *trace.Trace) Report {
 			m.TotalInputTokens += st.InputTokens
 			m.TotalCacheTokens += st.CacheReadTokens
 			m.TotalOutputTokens += st.OutputTokens
+			if st.InputTokens+st.CacheReadTokens+st.OutputTokens > 0 {
+				ci, ccr, co, noCache, known := EstimateStepCost(st.Model, st.InputTokens, st.CacheReadTokens, st.OutputTokens)
+				if known {
+					stepTotal := ci + ccr + co
+					m.EstUncachedInputCostUSD += ci
+					m.EstCacheReadCostUSD += ccr
+					m.EstOutputCostUSD += co
+					m.EstCostUSD += stepTotal
+					if noCache > stepTotal {
+						m.EstCacheSavedUSD += noCache - stepTotal
+					}
+				}
+				if seenFirstAsst {
+					if st.Model != "" && prevAsstModel != "" && st.Model != prevAsstModel {
+						m.ModelSwitchUncachedTokens += st.InputTokens
+					} else if !st.Timestamp.IsZero() && !prevAsstTS.IsZero() && st.Timestamp.Sub(prevAsstTS) > 5*time.Minute && st.InputTokens >= 30000 {
+						m.IdleEvictionUncachedTokens += st.InputTokens
+					}
+					if st.InputTokens >= 50000 && st.ContextTokens > 0 && float64(st.InputTokens) > 0.25*float64(st.ContextTokens) {
+						m.CacheMissSpikes++
+					}
+				}
+				seenFirstAsst = true
+				prevAsstModel = st.Model
+				prevAsstTS = st.Timestamp
+			}
 			if st.ContextTokens > m.MaxContextTokens {
 				m.MaxContextTokens = st.ContextTokens
 			}

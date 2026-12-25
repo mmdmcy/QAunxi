@@ -110,8 +110,13 @@ default models) and `Stop` (active-turn gate with per-step marker re-arming on
 `verification-theater`, `negative-constraint-violation`,
 `unbacked-command-handoff`, and `undocumented-behavior-change` when pinned,
 ignoring `/tmp` and scratch paths; stepped context-rot guards at 180k, 260k,
-and 340k tokens or after compaction). `qaunxi trace compare` groups mixed
-planner/executor sessions as `orchestrator(<planner>+<executor>)`. The native
+and 340k tokens or after compaction enriched with est cost/cache telemetry,
+plus a one-shot `cache-cost-guard` on high-cost or cold-prefill-spike runs).
+`qaunxi trace analyze` and `qaunxi trace compare` estimate API-equivalent USD
+cost (`EST_USD`), flag repeated model-switch/idle cold prefills
+(`cache-invalidation-spike`) and oversized parent tool outputs
+(`tool-output-bloat`), and group mixed planner/executor sessions as
+`orchestrator(<planner>+<executor>)`. The native
 binary stores `playbook.json` and `hook-state/` under `$QAUNXI_STATE_DIR`
 (default `~/.qaunxi`). Key rules learned from traces:
 

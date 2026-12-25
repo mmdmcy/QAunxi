@@ -45,6 +45,7 @@ type Step struct {
 	ThinkingChars   int        `json:"thinking_chars"`
 	Text            string     `json:"text,omitempty"`
 	TextChars       int        `json:"text_chars"`
+	RawChars        int        `json:"raw_chars,omitempty"`
 	ToolCalls       []ToolCall `json:"tool_calls,omitempty"`
 	ExitCode        *int       `json:"exit_code,omitempty"`
 	IsCheckpoint    bool       `json:"is_checkpoint,omitempty"`

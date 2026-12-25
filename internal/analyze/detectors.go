@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"time"
 
 	"qaunxi/internal/trace"
 )
@@ -204,7 +205,7 @@ func isPraise(s string) bool {
 func runDetectors(tr *trace.Trace, r *Report) (failures, keepers []Finding) {
 	m := r.Metrics
 
-	// --- Failure Detectors (14) ---
+	// --- Failure Detectors (17) ---
 
 	// 1. zero-thinking-complex-turn
 	zeroComplexStep := -1
@@ -526,6 +527,42 @@ func runDetectors(tr *trace.Trace, r *Report) (failures, keepers []Finding) {
 			Mechanism:    "Agents optimize for passing code tests and stop as soon as tests are green, skipping user-facing docs, changelogs, and open-item records unless gated.",
 			SuggestedFix: "Inspect and update affected docs (README, docs/, skill, changelog, open list) before claiming done or closing the session.",
 			MetricValue:  1,
+		})
+	}
+
+	// 16. cache-invalidation-spike
+	if idx, sev, ev, ok := detectCacheInvalidationSpike(tr, m); ok {
+		failures = append(failures, Finding{
+			ID:           "cache-invalidation-spike",
+			Kind:         "failure",
+			Severity:     sev,
+			Title:        "Repeated cold-prefill cache invalidation spikes",
+			StepIndex:    idx,
+			Evidence:     ev,
+			Mechanism:    "Cached reads are up to 95% cheaper than uncached input (20:1 miss-to-hit ratio, rising to 25:1 with 1.25x cache writes). Switching models mid-session (separate KV tensors) or resuming a large context after idle eviction forces full cold prefills.",
+			SuggestedFix: "Avoid resuming >200k sessions after long idle gaps, wrap up Orchestrator sessions before 180k tokens, and keep thinking_level and non-deferred tool declarations unchanged.",
+			MetricValue:  float64(m.ModelSwitchUncachedTokens + m.IdleEvictionUncachedTokens),
+		})
+	}
+
+	// 17. tool-output-bloat
+	if !r.IsSubagent && (m.BloatedToolOutputs >= 3 || m.LargestToolOutputChars >= 45000) {
+		sev := "low"
+		if m.BloatedToolOutputs >= 6 || m.LargestToolOutputChars >= 100000 {
+			sev = "medium"
+		}
+		bloatIdx := findLargestToolOutputStep(tr)
+		estTok := m.LargestToolOutputChars / 4
+		failures = append(failures, Finding{
+			ID:           "tool-output-bloat",
+			Kind:         "failure",
+			Severity:     sev,
+			Title:        "Unbounded tool outputs bloated parent context",
+			StepIndex:    bloatIdx,
+			Evidence:     fmt.Sprintf("%d tool output(s) >=24k chars; largest was %d chars (~%dk tok) at step %d", m.BloatedToolOutputs, m.LargestToolOutputChars, estTok/1000, bloatIdx),
+			Mechanism:    "Dumping unbounded shell logs or whole files into the parent context accelerates context rot and multiplies cached and cold-prefill token costs on every subsequent turn.",
+			SuggestedFix: "Bound read_file line ranges, filter/cap shell output (head/tail/targeted tests), or delegate broad exploration to subagents.",
+			MetricValue:  float64(m.LargestToolOutputChars),
 		})
 	}
 
@@ -1078,4 +1115,70 @@ func findReadStep(tr *trace.Trace, path string) int {
 		}
 	}
 	return 0
+}
+
+func detectCacheInvalidationSpike(tr *trace.Trace, m Metrics) (int, string, string, bool) {
+	firstSpike := -1
+	singleBig := false
+	var spikeUncachedCost float64
+	var prevModel string
+	var prevTS time.Time
+	seen := false
+	for _, st := range tr.Steps {
+		if st.Source != "assistant" || st.InputTokens+st.CacheReadTokens+st.OutputTokens == 0 {
+			continue
+		}
+		if seen {
+			isSwitch := st.Model != "" && prevModel != "" && st.Model != prevModel
+			isIdle := !isSwitch && !st.Timestamp.IsZero() && !prevTS.IsZero() && st.Timestamp.Sub(prevTS) > 5*time.Minute
+			isSpike := st.InputTokens >= 50000 && st.ContextTokens > 0 && float64(st.InputTokens) > 0.25*float64(st.ContextTokens)
+			if isSpike {
+				if firstSpike == -1 {
+					firstSpike = st.Index
+				}
+				if ci, _, _, _, known := EstimateStepCost(st.Model, st.InputTokens, 0, 0); known {
+					spikeUncachedCost += ci
+				}
+			}
+			if (isSwitch || isIdle) && st.InputTokens >= 150000 && st.ContextTokens > 0 && float64(st.InputTokens) > 0.25*float64(st.ContextTokens) {
+				singleBig = true
+			}
+		}
+		seen = true
+		prevModel = st.Model
+		prevTS = st.Timestamp
+	}
+	combined := m.ModelSwitchUncachedTokens + m.IdleEvictionUncachedTokens
+	if !((m.CacheMissSpikes >= 2 && combined >= 150000) || singleBig) {
+		return -1, "", "", false
+	}
+	sev := "medium"
+	if combined >= 500000 {
+		sev = "high"
+	}
+	ev := fmt.Sprintf("%d cold-prefill spike(s); model-switch uncached=%dk tok, idle-eviction uncached=%dk tok",
+		m.CacheMissSpikes, m.ModelSwitchUncachedTokens/1000, m.IdleEvictionUncachedTokens/1000)
+	if spikeUncachedCost > 0 {
+		ev += fmt.Sprintf(" (est $%.2f uncached)", spikeUncachedCost)
+	}
+	return max(0, firstSpike), sev, ev, true
+}
+
+func findLargestToolOutputStep(tr *trace.Trace) int {
+	maxSz := -1
+	bestIdx := 0
+	for _, st := range tr.Steps {
+		if st.Source != "tool" {
+			continue
+		}
+		sz := st.RawChars
+		if sz == 0 {
+			sz = st.TextChars
+		}
+		if sz > maxSz {
+			maxSz = sz
+			bestIdx = st.Index
+		}
+	}
+	return bestIdx
 }

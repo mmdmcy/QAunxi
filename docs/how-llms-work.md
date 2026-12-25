@@ -14,12 +14,43 @@ Empirical evaluations document this decay as **context rot** and **lost-in-the-m
 
 `qaunxi trace` flags peak contexts at `200,000` tokens (`medium`) and `350,000` tokens (`high`) with `context-rot-threshold`, and flags long multi-topic runs with `session-topic-overload`.
 
-## 2. KV caching and prefix stability
+## 2. KV caching, prefix order, and token economics
 
 During inference, the serving stack stores key and value projection tensors (KV cache) for prompt prefixes that remain byte-identical across turns.
 
-- Append-only conversations with stable system instructions and tool definitions achieve 85–95% prefix-cache hit ratios, cutting prefill latency and billed input tokens.
-- Modifying early prompt text, reordering tool schemas, inserting dynamic timestamps at the start of the prompt, or pausing long enough for cache eviction invalidates the prefix and forces full prefill recomputation (`cache-thrash`).
+- Append-only conversations with stable system instructions and tool definitions achieve 85–95% prefix-cache hit ratios, cutting prefill latency and billed input tokens (`cache-thrash` flags ratios under 50%).
+- Implicit caching is enabled automatically on Gemini 2.5 and newer models with zero storage fees and a 4,096-token floor on Gemini 4; in-memory RAM cache lasts up to 24 hours best-effort, and Gemini 4 may also serve evicted prefixes from encrypted durable SSD cache for up to 12 hours at the same 95% read discount [https://ai.google.dev/gemini-api/docs/caching.md.txt, read 2026-12-25, dump fetchedwebpages/google-ai/2026-12-25-ai-google-dev-gemini-api-docs-caching-md-txt.txt].
+
+### Gemini 4 four-layer prompt serialization order
+
+Implicit caching matches from token 0 onward; the first changed token invalidates everything below it [https://ai.google.dev/gemini-api/docs/caching.md.txt, read 2026-12-25, dump fetchedwebpages/google-ai/2026-12-25-ai-google-dev-gemini-api-docs-caching-md-txt.txt]:
+
+1. **Model configuration and built-in server tools** (`thinking_level` sits first — changing it invalidates 100% of the prefix).
+2. **Tools and function declarations** (serialized **before** `system_instruction`; built-in tools, then `tool_search` and deferred tools sorted by name, then custom functions, then non-deferred MCP tools).
+3. **`system_instruction`** (static developer prompt).
+4. **Conversation history and latest user `input`** (volatile timestamps, request IDs, JSON schema, and grounding context land here).
+
+The six documented cache invalidators are: changing `thinking_level` mid-session, mutating or reordering non-deferred `tools`, placing volatile IDs/timestamps in `system_instruction`, reordering JSON keys or file arrays, omitting `tools`/`system_instruction`/`generation_config` on follow-ups, and stripping `thought` or tool `signature` fields in stateless replay.
+
+### Standard API pricing and miss-to-hit cost math
+
+Published Standard paid-tier USD rates per 1M tokens as of 2026-12-25 [https://ai.google.dev/gemini-api/docs/pricing.md.txt, read 2026-12-25, dump fetchedwebpages/google-ai/2026-12-25-ai-google-dev-gemini-api-docs-pricing-md-txt.txt]:
+
+| Model | Context tier | Input | Cached read | Output (incl. thinking) | Cache discount |
+|---|---|---:|---:|---:|---:|
+| `gemini-4-carbon` | flat up to 1M | $4.00 | $0.20 | $20.00 | 95% (`0.05x`) |
+| `gemini-4-neon` | flat up to 1M | $3.00 | $0.15 | $15.00 | 95% (`0.05x`) |
+| `gemini-helium` | flat up to 1M | $1.50 | $0.075 | $7.50 | 95% (`0.05x`) |
+| `gemini-4-hydrogen` | flat up to 1M | $1.50 | $0.075 | $7.50 | 95% (`0.05x`) |
+| `gemini-3.1-pro-preview` | `<= 200k` / `> 200k` | $2.00 / $4.00 | $0.20 / $0.40 | $12.00 / $18.00 | 90% (`0.10x`) |
+
+Because cached reads cost `0.05x` of input on Gemini 4, a single cold prefill costs **20× more** than a cache hit on the same prefix. Even in a session with a 93% cache hit rate, the remaining 7% of uncached tokens typically dominates total input spend.
+
+Starting **January 12, 2027**, Gemini 4 cache writes are billed at **`1.25x`** the base input rate (e.g., `$3.75/1M` on Neon, `$1.875/1M` on Helium, `$5.00/1M` on Carbon) in exchange for a guaranteed default minimum **5-minute TTL** for the 95% read discount (`0.05x`), raising the miss-to-hit ratio from **20:1 to 25:1** (`cache_control: {"mode": "off"}` opts out on one-shot requests) [https://ai.google.dev/gemini-api/docs/caching.md.txt, read 2026-12-25, dump fetchedwebpages/google-ai/2026-12-25-ai-google-dev-gemini-api-docs-caching-md-txt.txt].
+
+On subscription plans, rolling 5-hour and weekly quotas correlate with total agent compute/token work, and overage AI credits bill at standard Gemini Enterprise consumption pricing [https://antigravity.google/docs/plans.md, read 2026-12-25, dump fetchedwebpages/antigravity/2026-12-25-antigravity-google-docs-plans-md.txt]. Keeping the active working set lean via targeted reads, `/compact <focus>`, `/btw`, and isolated subagents directly reduces both latency and quota consumption [https://antigravity.google/docs/learn/context-and-tokens.md, read 2026-12-25, dump fetchedwebpages/antigravity/2026-12-25-antigravity-google-docs-learn-context-and-tokens-md.txt].
+
+`qaunxi trace` reports API-equivalent costs per session and model (`EST_USD`), flags repeated cold prefills from model switches or idle eviction (`cache-invalidation-spike`), and flags unbounded tool outputs entering parent context (`tool-output-bloat`).
 
 ## 3. Autoregressive decoding and self-conditioning
 
@@ -98,6 +129,9 @@ Independent subagents run inside fresh, bounded context windows. Isolating repos
 | Self-conditioned error loops | `tool-error-cascade` | failure |
 | Memory loss / re-reading | `duplicate-read-thrash` | failure |
 | KV prefix invalidation | `cache-thrash` | failure |
+| Cold-prefill spikes (switch/idle) | `cache-invalidation-spike` | failure |
+| Unbounded tool outputs | `tool-output-bloat` | failure |
+| Code change without docs check | `undocumented-behavior-change` | failure |
 | Serial round-trip overhead | `monolithic-serial-execution` | failure |
 | SFT prose bias | `wall-of-text-response` | failure |
 | Unverified shell handoff | `unbacked-command-handoff` | failure |

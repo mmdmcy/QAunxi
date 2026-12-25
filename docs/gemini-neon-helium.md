@@ -91,6 +91,17 @@ To keep attribution and gating accurate:
 - **`Usage Indicators` and `/thinking`:** `/config` exposes opt-in `Usage Indicators` (`usageIndicators`: `"context"` showing rounded `ctx %` aligned to the auto-compaction ceiling, `"quota"` for active model quota, and `"reset"` for reset time), previewed live on toggle in CLI `v1.5.30` [https://antigravity.google/api/releases.json, read 2026-12-24 23:57 UTC, dump fetchedwebpages/antigravity/2026-12-24-antigravity-google-api-releases-json.txt]. `/thinking [on|off]` persists `showThinking` in `settings.json` to keep streamed reasoning expanded in the transcript.
 - **Async background verification tracking:** Both offline trace analysis (`scanVerification`) and live Stop gating (`DetectActiveStopViolations`) track verification commands that move into background tasks (`Tool is running as a background task with task id: <id>`). A later `system` (`SYSTEM_MESSAGE`) completion (`Task id "<id>" finished with result:` or `sender=<id>`) clears `verification-theater` only when it contains `Command exited with code 0` (case-insensitive), contains no `was canceled`, `exit status`, or non-zero exit marker, and matches the **current** latest edit rather than a stale earlier edit.
 
+## Token economics and Orchestrator cache tradeoff
+
+Standard paid-tier API rates per 1M tokens (as of 2026-12-25) price `gemini-helium` and `gemini-4-hydrogen` at exactly half of `gemini-4-neon` (`$1.50` vs `$3.00` input, `$0.075` vs `$0.15` cached read, `$7.50` vs `$15.00` output incl. thinking), with flat rates up to 1M tokens and a **95% cache read discount (`0.05x`)** [https://ai.google.dev/gemini-api/docs/pricing.md.txt, read 2026-12-25, dump fetchedwebpages/google-ai/2026-12-25-ai-google-dev-gemini-api-docs-pricing-md-txt.txt]. Starting January 12, 2027, cache writes on all Gemini 4 models cost `1.25x` base input in exchange for a guaranteed default 5-minute TTL, shifting the miss-to-hit ratio from **20:1 to 25:1** [https://ai.google.dev/gemini-api/docs/caching.md.txt, read 2026-12-25, dump fetchedwebpages/google-ai/2026-12-25-ai-google-dev-gemini-api-docs-caching-md-txt.txt].
+
+Because each model maintains separate KV tensors, every Orchestrator handoff between planner (`Neon`) and executor (`Helium`) incurs an uncached cold prefill for intermediate steps the receiving model has not yet seen:
+
+- Below **180k tokens**, Orchestrator saves cost because Helium executes mechanical loops at half the token price and fewer output tokens.
+- Past **200k tokens**, frequent follow-up ping-pong (`Neon -> Helium` and `Helium -> Neon`) or resuming after an idle eviction triggers large cold prefills at full uncached rates (`20x`–`25x` cached reads). Wrapping up before 180k and delegating heavy reads to subagents prevents these spikes.
+
+`qaunxi trace analyze` and `qaunxi trace compare` report API-equivalent costs (`EST_USD`) and flag cold-prefill spikes (`cache-invalidation-spike`) and oversized parent tool outputs (`tool-output-bloat`).
+
 ## Recommended model and effort routing matrix
 
 | Task type | Recommended selection | Rationale |
