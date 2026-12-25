@@ -108,7 +108,7 @@ Because each model maintains separate KV tensors, every Orchestrator handoff bet
 
 | Task type | Recommended selection | Rationale |
 |---|---|---|
-| Architecture, tricky bugs, ambiguous design, strict constraints | `gemini-4-neon-high` or `gemini-4-neon-xhigh` | Eliminates `Medium` zero-thinking failures |
-| Routine feature work, refactors, multi-file debugging | `Orchestrator` (Neon `High` + Helium `High`) | High-discipline planning with fast low-token execution |
+| Multi-turn iterative coding, architecture, debugging, strict constraints | `gemini-4-neon-high` (or `gemini-4-neon-xhigh`) | Preserves single-model 95% prefix cache across follow-ups without cross-model cold prefills |
+| Bounded one-shot plan-once/execute-once task (<150k total) | `Orchestrator` (Neon `High` + Helium `High`) | Saves output cost on a single execution pass; avoid long multi-turn ping-pong past 180k |
 | Parallel subagents, repository mapping, code reviews, edits from a clear spec | `gemini-helium-high` or `gemini-helium-xhigh` | 40%+ fewer output tokens, 54% fewer repeat reads, 2x faster turns at `xhigh` |
 | Long session approaching 180k–200k tokens | Start fresh session (any model) | Prevents context rot and compaction amnesia at 512k |
