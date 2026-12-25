@@ -384,6 +384,52 @@ func TestHandleAntigravityStopAsyncVerification(t *testing.T) {
 	}
 }
 
+func TestHandleAntigravityStopChainedEchoAndShortDone(t *testing.T) {
+	dir := t.TempDir()
+	storePath := filepath.Join(dir, "playbook.json")
+	stateDir := filepath.Join(dir, "state")
+	if _, err := playbook.Pin(storePath, playbook.Case{
+		ID: "no-vt-echo", Kind: "failure", DetectorID: "verification-theater", Title: "Verify before done",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	writeTrace := func(name string, lines []string) string {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	stopReq := func(conv, path string) string {
+		return `{"hookEventName":"Stop","conversationId":"` + conv + `","rootConversationId":"` + conv + `","transcriptPath":"` + path + `","terminationReason":"NO_TOOL_CALL","fullyIdle":true,"continuationActive":false}`
+	}
+
+	// Chained echo + go test ./... must allow Stop.
+	chainPath := writeTrace("echo-chain.jsonl", []string{
+		`{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","content":"<USER_REQUEST>\nFix bug\n</USER_REQUEST>"}`,
+		`{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","model":"gemini-4-neon-high","thinking":"edit","tool_calls":[{"name":"edit_file","args":{"Path":"/workspace/a.go"}}]}`,
+		`{"step_index":2,"source":"MODEL","type":"PLANNER_RESPONSE","model":"gemini-4-neon-high","thinking":"test","tool_calls":[{"name":"run_command","args":{"CommandLine":"echo \"=== check ===\" && go test ./..."}}]}`,
+		`{"step_index":3,"source":"MODEL","type":"GENERIC","content":"Command exited with code 0."}`,
+		`{"step_index":4,"source":"MODEL","type":"PLANNER_RESPONSE","model":"gemini-4-neon-high","thinking":"done","content":"Done!"}`,
+	})
+	outChain, err := HandleAntigravity(strings.NewReader(stopReq("conv-echo-chain", chainPath)), storePath, stateDir)
+	if err != nil || !strings.Contains(string(outChain), `"allow"`) {
+		t.Fatalf("expected allow after chained echo && go test, got %s (err=%v)", outChain, err)
+	}
+
+	// Bare "Done!" after unverified edit must trigger verification-theater.
+	barePath := writeTrace("bare-done.jsonl", []string{
+		`{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","content":"<USER_REQUEST>\nFix bug\n</USER_REQUEST>"}`,
+		`{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","model":"gemini-4-neon-high","thinking":"edit","tool_calls":[{"name":"edit_file","args":{"Path":"/workspace/a.go"}}]}`,
+		`{"step_index":2,"source":"MODEL","type":"PLANNER_RESPONSE","model":"gemini-4-neon-high","thinking":"done","content":"Done!"}`,
+	})
+	outBare, err := HandleAntigravity(strings.NewReader(stopReq("conv-bare-done", barePath)), storePath, stateDir)
+	if err != nil || !strings.Contains(string(outBare), `"continue"`) || !strings.Contains(string(outBare), "verification-theater") {
+		t.Fatalf("expected continue with verification-theater on bare Done!, got %s (err=%v)", outBare, err)
+	}
+}
+
 func jsonNum(n int) string {
 	b, _ := json.Marshal(n)
 	return string(b)

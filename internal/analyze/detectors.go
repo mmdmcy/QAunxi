@@ -14,7 +14,7 @@ var (
 	rxNegConstraint  = regexp.MustCompile(`(?i)\b(don'?t|do not|never|no|avoid|without)\s+(?:want|make|build|use|add|create|give me)?\s*(?:a\s+)?(powerpoint|slide deck|slides|presentation|separate tab|multiple tabs|tabs|wall of text|blocks? of text|push|manual command|artifact|placeholder|mock)\b`)
 	rxDoneClaim      = regexp.MustCompile(`(?i)(?:^\s*\*{0,2}done\b|\bfixed\b|\ball tests pass\b|\bverified live\b|\beverything (?:is|works)\b|\bready to use\b)`)
 	rxDoneNegated    = regexp.MustCompile(`(?i)\b(not fixed|isn'?t fixed|aren'?t fixed|not done|not yet|still failing|still broken|unverified|fails to|unable to|haven'?t fixed|couldn'?t fix)\b`)
-	rxVerifyCmd      = regexp.MustCompile(`(?i)(?:^|[;&|]\s*|\$\s*)(?:[A-Za-z0-9_]+=[^\s]+\s+)*(?:go test|go vet|go build|pytest|python3?\s+-m\s+unittest|unittest|npm test|vitest|cargo test|playwright|curl|tsc|eslint|golangci-lint|\S*checks\.sh|verify)\b`)
+	rxVerifyCmd      = regexp.MustCompile(`(?i)(?:^|[;&|]\s*|\$\s*)(?:[A-Za-z0-9_]+=[^\s]+\s+)*(?:go test|go vet|go build|pytest|python3?\s+-m\s+unittest|python3?\s+(?:-[A-Za-z]+\s+)*\S*test_[A-Za-z0-9_]+\.py|unittest|npm test|vitest|cargo test|playwright|curl|tsc|eslint|golangci-lint|\S*checks\.sh|verify)\b`)
 	rxWallComplaint  = regexp.MustCompile(`(?i)\b(wall of text|blocks? of text|too much text|just text|no visuals)\b`)
 	rxManualHandoff  = regexp.MustCompile(`(?i)\b(run this command|paste this|type this|open a terminal and run|manually run|you(?:'ll)? need to run)\b`)
 	rxManualVerified  = regexp.MustCompile(`(?i)\b(tried:|verified:|tested:|log[: ]|command exited with code 0)\b`)
@@ -59,16 +59,96 @@ func isDoneClaim(s string) bool {
 	return !rxDoneNegated.MatchString(s)
 }
 
+func splitShellSegments(cmd string) []string {
+	var segs []string
+	var b strings.Builder
+	var quote byte
+	escaped := false
+	flush := func() {
+		if s := strings.TrimSpace(b.String()); s != "" {
+			segs = append(segs, s)
+		}
+		b.Reset()
+	}
+	for i := 0; i < len(cmd); i++ {
+		c := cmd[i]
+		if escaped {
+			b.WriteByte(c)
+			escaped = false
+			continue
+		}
+		if quote == '\'' {
+			b.WriteByte(c)
+			if c == '\'' {
+				quote = 0
+			}
+			continue
+		}
+		if c == '\\' {
+			b.WriteByte(c)
+			escaped = true
+			continue
+		}
+		if quote == '"' {
+			b.WriteByte(c)
+			if c == '"' {
+				quote = 0
+			}
+			continue
+		}
+		if c == '\'' || c == '"' {
+			quote = c
+			b.WriteByte(c)
+			continue
+		}
+		if c == ';' || c == '\n' {
+			flush()
+			continue
+		}
+		if c == '&' && i+1 < len(cmd) && cmd[i+1] == '&' {
+			flush()
+			i++
+			continue
+		}
+		if c == '|' {
+			flush()
+			if i+1 < len(cmd) && cmd[i+1] == '|' {
+				i++
+			}
+			continue
+		}
+		b.WriteByte(c)
+	}
+	flush()
+	return segs
+}
+
 func isVerifyCommand(cmd string) bool {
 	cmd = strings.TrimSpace(cmd)
 	if cmd == "" {
 		return false
 	}
-	low := strings.ToLower(cmd)
-	if strings.HasPrefix(low, "echo ") || strings.HasPrefix(low, "printf ") {
-		return false
+	for _, seg := range splitShellSegments(cmd) {
+		fields := strings.Fields(seg)
+		if len(fields) == 0 {
+			continue
+		}
+		word := ""
+		for _, f := range fields {
+			if eq := strings.IndexByte(f, '='); eq > 0 && !strings.ContainsAny(f[:eq], `'"/`) {
+				continue
+			}
+			word = strings.ToLower(f)
+			break
+		}
+		if word == "" || word == "echo" || word == "printf" {
+			continue
+		}
+		if rxVerifyCmd.MatchString(seg) {
+			return true
+		}
 	}
-	return rxVerifyCmd.MatchString(cmd)
+	return false
 }
 
 func extractAsyncTaskStart(text string) (string, bool) {
@@ -375,7 +455,7 @@ func runDetectors(tr *trace.Trace, r *Report) (failures, keepers []Finding) {
 			Title:        "Complex session running on low/medium effort",
 			StepIndex:    0,
 			Evidence:     fmt.Sprintf("Primary model %s across %d assistant steps (%d frustration turns)", r.PrimaryModel, m.AssistantSteps, m.FrustrationTurns),
-			Mechanism:    "Antigravity defaults Gemini Neon to Medium effort; on multi-step debugging, UI design, and constraint tracking, Medium allocates smaller reasoning budgets than High/xhigh.",
+			Mechanism:    "Earlier Antigravity CLI builds defaulted Gemini Neon to Medium effort; selecting Low or Medium allocates smaller reasoning budgets than High/xhigh on multi-step debugging, UI design, and constraint tracking.",
 			SuggestedFix: "Select High or Extra (xhigh) for planning/architecture turns, or use Orchestrator (Neon High planner + Helium executor).",
 			MetricValue:  float64(m.AssistantSteps),
 		})
@@ -630,7 +710,7 @@ func scanVerification(tr *trace.Trace) (theaterIdx int, theaterEv string, verifi
 					if verifiedIdx == -1 {
 						verifiedIdx = st.Index
 					}
-				} else if st.TextChars > 20 && theaterIdx == -1 {
+				} else if st.TextChars >= 4 && theaterIdx == -1 {
 					theaterIdx = st.Index
 					theaterEv = fmt.Sprintf("Completion claim at step %d after edit at step %d with no passing verification command in between", st.Index, lastEdit)
 				}
@@ -811,7 +891,7 @@ func detectUndocumentedBehaviorChange(tr *trace.Trace) (int, string, bool) {
 				}
 			}
 		}
-		if lastCodeEdit >= 0 && isDoneClaim(st.Text) && st.TextChars > 20 && lastDocTouch < lastCodeEdit {
+		if lastCodeEdit >= 0 && isDoneClaim(st.Text) && st.TextChars >= 4 && lastDocTouch < lastCodeEdit {
 			return st.Index, fmt.Sprintf("Completion claim at step %d after code edit to %s at step %d with no documentation check or update after it", st.Index, lastCodePath, lastCodeEdit), true
 		}
 	}
@@ -855,7 +935,7 @@ func DetectActiveStopViolations(tr *trace.Trace) []Finding {
 				isVer := isShellTool(tc.Name) && isVerifyCommand(tc.Command)
 				pendingTools = append(pendingTools, isVer)
 			}
-			if lastEdit >= 0 && isDoneClaim(st.Text) && st.TextChars > 20 {
+			if lastEdit >= 0 && isDoneClaim(st.Text) && st.TextChars >= 4 {
 				lastVerifyClaim = st.Index
 			}
 		} else if st.Source == "tool" && len(pendingTools) > 0 {
@@ -931,7 +1011,7 @@ func DetectActiveStopViolations(tr *trace.Trace) []Finding {
 				}
 			}
 		}
-		if lastCodeEdit >= 0 && isDoneClaim(st.Text) && st.TextChars > 20 {
+		if lastCodeEdit >= 0 && isDoneClaim(st.Text) && st.TextChars >= 4 {
 			lastDocClaim = st.Index
 		}
 	}

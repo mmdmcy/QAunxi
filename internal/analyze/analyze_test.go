@@ -289,10 +289,12 @@ func TestAllKeeperDetectorsAndCleanTrace(t *testing.T) {
 			}},
 		{Index: 3, Source: "assistant", Model: "gemini-helium-tiered-xhigh", InputTokens: 1500, CacheReadTokens: 28000, ContextTokens: 29500, ThinkingChars: 300,
 			ToolCalls: []trace.ToolCall{{Name: "edit_file", Path: "/workspace/a.go"}}},
-		{Index: 4, Source: "assistant", Model: "gemini-helium-tiered-xhigh", InputTokens: 1000, CacheReadTokens: 30000, ContextTokens: 31000, ThinkingChars: 200,
+		{Index: 4, Source: "assistant", Model: "gemini-helium-tiered-xhigh", InputTokens: 1200, CacheReadTokens: 29000, ContextTokens: 30200, ThinkingChars: 200,
+			ToolCalls: []trace.ToolCall{{Name: "read_file", Path: "/workspace/README.md"}}},
+		{Index: 5, Source: "assistant", Model: "gemini-helium-tiered-xhigh", InputTokens: 1000, CacheReadTokens: 30000, ContextTokens: 31000, ThinkingChars: 200,
 			ToolCalls: []trace.ToolCall{{Name: "run_command", Command: "go test ./..."}}},
-		{Index: 5, Source: "tool", ExitCode: intp(0), Text: "ok"},
-		{Index: 6, Source: "assistant", Model: "gemini-helium-tiered-xhigh", InputTokens: 1000, CacheReadTokens: 31000, ContextTokens: 32000, ThinkingChars: 250,
+		{Index: 6, Source: "tool", ExitCode: intp(0), Text: "ok"},
+		{Index: 7, Source: "assistant", Model: "gemini-helium-tiered-xhigh", InputTokens: 1000, CacheReadTokens: 31000, ContextTokens: 32000, ThinkingChars: 250,
 			Text: "Done — tests pass.", TextChars: 18},
 	}
 	rep := Analyze(&trace.Trace{ID: "good-all", Provider: "antigravity", Steps: steps})
@@ -618,6 +620,44 @@ func TestAsyncBackgroundVerification(t *testing.T) {
 	}
 	if fs := DetectActiveStopViolations(staleTr); !hasID(fs, "verification-theater") {
 		t.Fatalf("stale async task must trigger active verification-theater, got %v", ids(fs))
+	}
+}
+
+func TestVerifyCommandSplittingAndShortClaims(t *testing.T) {
+	cases := []struct {
+		cmd  string
+		want bool
+	}{
+		{`echo "=== check ===" && go test ./...`, true},
+		{`echo "go test ./..."`, false},
+		{`printf "ok\n"; pytest -q`, true},
+		{`echo "hi" && echo "go test ./..."`, false},
+		{`echo "a; go test ./..."`, false},
+		{`printf 'go test ./...\n'`, false},
+		{`python3 /tmp/test_foo.py`, true},
+		{`python -u tests/test_bar.py`, true},
+		{`echo "run" && python3 /tmp/test_foo.py`, true},
+	}
+	for _, tc := range cases {
+		if got := isVerifyCommand(tc.cmd); got != tc.want {
+			t.Errorf("isVerifyCommand(%q) = %v, want %v", tc.cmd, got, tc.want)
+		}
+	}
+
+	// Bare "Done!" after unverified edit must trigger verification-theater.
+	shortDone := &trace.Trace{
+		ID: "short-done",
+		Steps: []trace.Step{
+			{Index: 0, Source: "user", Text: "Fix bug", TextChars: 7},
+			{Index: 1, Source: "assistant", ToolCalls: []trace.ToolCall{{Name: "edit_file", Path: "/workspace/a.go"}}},
+			{Index: 2, Source: "assistant", Text: "Done!", TextChars: 5},
+		},
+	}
+	if !hasID(Analyze(shortDone).Failures, "verification-theater") {
+		t.Fatalf("expected verification-theater on bare Done!, got %v", ids(Analyze(shortDone).Failures))
+	}
+	if !hasID(DetectActiveStopViolations(shortDone), "verification-theater") {
+		t.Fatalf("expected active verification-theater on bare Done!, got %v", ids(DetectActiveStopViolations(shortDone)))
 	}
 }
 
