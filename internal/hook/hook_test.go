@@ -661,6 +661,36 @@ func TestHandleAntigravityPostToolUseTrim(t *testing.T) {
 	if err != nil || string(outSmall) != "{}" {
 		t.Fatalf("expected small output untouched, got %s (err=%v)", outSmall, err)
 	}
+
+	// Skill/rule reads are never trimmed.
+	skillRead := in
+	skillRead.ToolCall = &struct {
+		ID   string         `json:"id"`
+		Name string         `json:"name"`
+		Args map[string]any `json:"args"`
+	}{
+		Name: "read_file",
+		Args: map[string]any{"Path": "/workspace/.gemini/config/skills/way-of-working/SKILL.md"},
+	}
+	outSkill, err := HandleAntigravity(mustJSONReader(t, skillRead), "", stateDir)
+	if err != nil || string(outSkill) != "{}" {
+		t.Fatalf("expected skill read untouched, got %s (err=%v)", outSkill, err)
+	}
+
+	// Non-instruction large file read is still trimmed.
+	logRead := in
+	logRead.ToolCall = &struct {
+		ID   string         `json:"id"`
+		Name string         `json:"name"`
+		Args map[string]any `json:"args"`
+	}{
+		Name: "read_file",
+		Args: map[string]any{"Path": "/workspace/logs/build.log"},
+	}
+	outLog, err := HandleAntigravity(mustJSONReader(t, logRead), "", stateDir)
+	if err != nil || !strings.Contains(string(outLog), "overwriteResult") {
+		t.Fatalf("expected large log read to be trimmed, got %s (err=%v)", outLog, err)
+	}
 }
 
 func mustJSONReader(t *testing.T, v any) *strings.Reader {

@@ -186,9 +186,38 @@ func handleAGYPreInvocationAt(in AntigravityInput, stateDir string, now time.Tim
 	return empty, nil
 }
 
+func isInstructionRead(in AntigravityInput) bool {
+	if in.ToolCall == nil {
+		return false
+	}
+	name := strings.ToLower(strings.TrimSpace(in.ToolCall.Name))
+	if name != "read_file" && name != "read" && name != "view_file" && name != "open_file" {
+		return false
+	}
+	var rawPath string
+	for _, k := range []string{"Path", "path", "file_path"} {
+		if v, ok := in.ToolCall.Args[k].(string); ok && strings.TrimSpace(v) != "" {
+			rawPath = v
+			break
+		}
+	}
+	if rawPath == "" {
+		return false
+	}
+	norm := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(rawPath), `\`, "/"))
+	base := norm
+	if i := strings.LastIndex(norm, "/"); i >= 0 {
+		base = norm[i+1:]
+	}
+	if base == "skill.md" || base == "agents.md" || base == "gemini.md" || base == "claude.md" {
+		return true
+	}
+	return strings.HasSuffix(norm, ".md") && (strings.Contains(norm, "/skills/") || strings.Contains(norm, "/rules/"))
+}
+
 func handleAGYPostToolUse(in AntigravityInput, stateDir string) ([]byte, error) {
 	empty := []byte(`{}`)
-	if in.Result == "" || isAGYSubagent(in) {
+	if in.Result == "" || isAGYSubagent(in) || isInstructionRead(in) {
 		return empty, nil
 	}
 	limit := 16384
