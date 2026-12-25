@@ -520,28 +520,49 @@ func TestHandleAntigravityPreInvocationGuards(t *testing.T) {
 		t.Fatalf("expected override allow on second attempt, got %s (err=%v)", out2, err)
 	}
 
-	// 2. Fat >=240k session new turn blocks once, then allows on override.
-	fatPath := writeTrace("fat260k.jsonl", []string{
+	// 2. Active/hot 260k new turn does NOT terminate — nudges once via narrow subagent guidance.
+	fatPath := writeTrace("hot260k.jsonl", []string{
 		`{"step_index":0,"created_at":"2026-12-25T11:58:00Z","source":"USER_EXPLICIT","type":"USER_INPUT","content":"<USER_REQUEST>\nWork\n</USER_REQUEST>"}`,
-		`{"step_index":1,"created_at":"2026-12-25T11:59:00Z","source":"MODEL","type":"PLANNER_RESPONSE","model":"gemini-4-neon-high","input_tokens":20000,"cache_read_tokens":240000,"output_tokens":300,"thinking":"ok"}`,
+		`{"step_index":1,"created_at":"2026-12-25T11:59:30Z","source":"MODEL","type":"PLANNER_RESPONSE","model":"gemini-4-neon-high","input_tokens":20000,"cache_read_tokens":240000,"output_tokens":300,"thinking":"ok"}`,
 	})
 	fatIn := AntigravityInput{
 		HookEventName:      "PreInvocation",
-		ConversationID:     "conv-fat",
-		RootConversationID: "conv-fat",
+		ConversationID:     "conv-hot-260k",
+		RootConversationID: "conv-hot-260k",
 		TranscriptPath:     fatPath,
 		InvocationNum:      0,
 	}
 	outFat1, err := handleAGYPreInvocationAt(fatIn, stateDir, now)
-	if err != nil || !strings.Contains(string(outFat1), `"terminate"`) || !strings.Contains(string(outFat1), "qaunxi context guard") {
-		t.Fatalf("expected terminate on fat 260k turn, got %s (err=%v)", outFat1, err)
+	if err != nil || strings.Contains(string(outFat1), `"terminate"`) || !strings.Contains(string(outFat1), "past the 180k rot/cost zone") || !strings.Contains(string(outFat1), "via a narrow subagent") {
+		t.Fatalf("expected non-blocking realistic nudge on hot 260k turn, got %s (err=%v)", outFat1, err)
 	}
 	outFat2, err := handleAGYPreInvocationAt(fatIn, stateDir, now)
 	if err != nil || string(outFat2) != "{}" {
-		t.Fatalf("expected override allow on fat 260k resend, got %s (err=%v)", outFat2, err)
+		t.Fatalf("expected silent repeat after hot 260k nudge, got %s (err=%v)", outFat2, err)
 	}
 
-	// 3. Proactive 160k nudge fires once as systemMessage.
+	// 2b. Near-compaction >=400k active new turn blocks once with terminate, then allows on override.
+	nearPath := writeTrace("near410k.jsonl", []string{
+		`{"step_index":0,"created_at":"2026-12-25T11:58:00Z","source":"USER_EXPLICIT","type":"USER_INPUT","content":"<USER_REQUEST>\nWork\n</USER_REQUEST>"}`,
+		`{"step_index":1,"created_at":"2026-12-25T11:59:30Z","source":"MODEL","type":"PLANNER_RESPONSE","model":"gemini-4-neon-high","input_tokens":20000,"cache_read_tokens":390000,"output_tokens":300,"thinking":"ok"}`,
+	})
+	nearIn := AntigravityInput{
+		HookEventName:      "PreInvocation",
+		ConversationID:     "conv-near-410k",
+		RootConversationID: "conv-near-410k",
+		TranscriptPath:     nearPath,
+		InvocationNum:      0,
+	}
+	outNear1, err := handleAGYPreInvocationAt(nearIn, stateDir, now)
+	if err != nil || !strings.Contains(string(outNear1), `"terminate"`) || !strings.Contains(string(outNear1), "nearing auto-compaction") {
+		t.Fatalf("expected terminate on near-compaction 410k turn, got %s (err=%v)", outNear1, err)
+	}
+	outNear2, err := handleAGYPreInvocationAt(nearIn, stateDir, now)
+	if err != nil || string(outNear2) != "{}" {
+		t.Fatalf("expected override allow on near-compaction 410k resend, got %s (err=%v)", outNear2, err)
+	}
+
+	// 3. Proactive 170k nudge says "approaching the 180k rot/cost zone" once.
 	nudgePath := writeTrace("nudge170k.jsonl", []string{
 		`{"step_index":0,"created_at":"2026-12-25T11:58:00Z","source":"USER_EXPLICIT","type":"USER_INPUT","content":"<USER_REQUEST>\nWork\n</USER_REQUEST>"}`,
 		`{"step_index":1,"created_at":"2026-12-25T11:59:00Z","source":"MODEL","type":"PLANNER_RESPONSE","model":"gemini-4-neon-high","input_tokens":10000,"cache_read_tokens":160000,"output_tokens":300,"thinking":"ok"}`,
@@ -554,8 +575,8 @@ func TestHandleAntigravityPreInvocationGuards(t *testing.T) {
 		InvocationNum:      1,
 	}
 	outN1, err := handleAGYPreInvocationAt(nudgeIn, stateDir, now)
-	if err != nil || !strings.Contains(string(outN1), "systemMessage") || !strings.Contains(string(outN1), "170.0k") {
-		t.Fatalf("expected one-shot 160k nudge, got %s (err=%v)", outN1, err)
+	if err != nil || !strings.Contains(string(outN1), "systemMessage") || !strings.Contains(string(outN1), "approaching the 180k rot/cost zone") {
+		t.Fatalf("expected one-shot 170k approaching nudge, got %s (err=%v)", outN1, err)
 	}
 	outN2, err := handleAGYPreInvocationAt(nudgeIn, stateDir, now)
 	if err != nil || string(outN2) != "{}" {

@@ -146,13 +146,14 @@ func handleAGYPreInvocationAt(in AntigravityInput, stateDir string, now time.Tim
 		return empty, nil
 	}
 
-	// Guard 2: Fat-session new-turn shield (>=240k tokens on invocationNum == 0).
-	if in.InvocationNum == 0 && lastCtx >= 240000 {
-		key := fmt.Sprintf("%s__fat-turn-step%d", sessKey, lastStep)
+	// Guard 2: Near-compaction active new-turn shield (>=400k tokens on invocationNum == 0).
+	if in.InvocationNum == 0 && lastCtx >= 400000 {
+		key := fmt.Sprintf("%s__near-compact-step%d", sessKey, lastStep)
 		if !hasMarker(stateDir, key) {
 			writeMarker(stateDir, key)
+			writeMarker(stateDir, sessKey+"__preinv-160k")
 			kTok := float64(lastCtx) / 1000.0
-			msg := fmt.Sprintf("qaunxi context guard: this session is already at %.1fk tokens (past the 180k-200k rot/cost zone; each follow-up pays heavy cross-model cold prefills). Run /new for a fresh session — or resend your message once to continue here.", kTok)
+			msg := fmt.Sprintf("qaunxi context guard: this session is at %.1fk tokens (nearing auto-compaction where history is lossily compressed). Start a fresh session (/new) — or resend your message once to continue here.", kTok)
 			return json.Marshal(map[string]any{
 				"injectSteps": []map[string]any{
 					{"errorMessage": map[string]string{"userMessage": msg}},
@@ -160,15 +161,20 @@ func handleAGYPreInvocationAt(in AntigravityInput, stateDir string, now time.Tim
 				"terminationBehavior": "terminate",
 			})
 		}
+		return empty, nil
 	}
 
-	// Guard 3: Proactive 160k one-shot wrap-up nudge.
-	if lastCtx >= 160000 && lastCtx < 240000 {
+	// Guard 3: Proactive one-shot wrap-up nudge for active 160k-399k contexts.
+	if lastCtx >= 160000 && lastCtx < 400000 {
 		key := sessKey + "__preinv-160k"
 		if !hasMarker(stateDir, key) {
 			writeMarker(stateDir, key)
 			kTok := float64(lastCtx) / 1000.0
-			msg := fmt.Sprintf("qaunxi efficiency guard: context reached %.1fk tokens (approaching the 180k rot and cost cliff). Finish this step concisely, delegate any remaining heavy reads or edits to subagents, keep tool outputs bounded, and wrap up with a fresh-session handoff before crossing 180k.", kTok)
+			zone := "approaching the 180k rot/cost zone"
+			if lastCtx >= 180000 {
+				zone = "past the 180k rot/cost zone"
+			}
+			msg := fmt.Sprintf("qaunxi efficiency guard: context is at %.1fk tokens (%s). Finish any already-diagnosed small fixes now via a narrow subagent rather than punting them to a new session; keep parent tool outputs bounded, and wrap up for a fresh session at the next clean task boundary (or before 400k compaction).", kTok, zone)
 			return json.Marshal(map[string]any{
 				"injectSteps": []map[string]any{
 					{"systemMessage": map[string]string{"systemMessage": msg}},
@@ -381,7 +387,7 @@ func handleAGYStop(in AntigravityInput, storePath, stateDir string) ([]byte, err
 				writeMarker(stateDir, sessKey+"__"+th.key)
 			}
 			kTok := float64(rep.Metrics.MaxContextTokens) / 1000.0
-			msg := fmt.Sprintf("qaunxi context guard: session reached %.1fk tokens (%d compaction(s), >%s rot zone%s). Wrap up now, record unfinished items in your open items/changelog, and give one paste-ready restart sentence for a fresh session.", kTok, rep.Metrics.CompactionCount, highest.label, formatCostTelemetry(rep.Metrics))
+			msg := fmt.Sprintf("qaunxi context guard: session reached %.1fk tokens (%d compaction(s), >%s rot zone%s). Finish any already-diagnosed small fixes via a subagent now rather than punting them; once verified, wrap up, record remaining items in open items/changelog, and give one paste-ready restart sentence for a fresh session.", kTok, rep.Metrics.CompactionCount, highest.label, formatCostTelemetry(rep.Metrics))
 			if !vr.Clean {
 				msg += fmt.Sprintf(" (playbook: %d regressed, %d drifted)", vr.Regressed, vr.Drifted)
 			}
@@ -395,7 +401,7 @@ func handleAGYStop(in AntigravityInput, storePath, stateDir string) ([]byte, err
 		if !hasMarker(stateDir, key) && !alreadyAdvisedFreshSession(tr) {
 			writeMarker(stateDir, key)
 			kTok := float64(rep.Metrics.MaxContextTokens) / 1000.0
-			msg := fmt.Sprintf("qaunxi context guard: session reached %.1fk tokens (%d compaction(s), >180k rot zone%s). Wrap up now, record unfinished items in your open items/changelog, and give one paste-ready restart sentence for a fresh session.", kTok, rep.Metrics.CompactionCount, formatCostTelemetry(rep.Metrics))
+			msg := fmt.Sprintf("qaunxi context guard: session reached %.1fk tokens (%d compaction(s), >180k rot zone%s). Finish any already-diagnosed small fixes via a subagent now rather than punting them; once verified, wrap up, record remaining items in open items/changelog, and give one paste-ready restart sentence for a fresh session.", kTok, rep.Metrics.CompactionCount, formatCostTelemetry(rep.Metrics))
 			if !vr.Clean {
 				msg += fmt.Sprintf(" (playbook: %d regressed, %d drifted)", vr.Regressed, vr.Drifted)
 			}

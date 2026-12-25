@@ -107,7 +107,8 @@ qaunxi trace ui --addr 127.0.0.1:8787
 
 Wire `qaunxi hook antigravity` for `SessionStart` (warns on `-low`/`-medium`
 default models), `PreInvocation` (blocks `>=15m` idle `>=200k` resumes and
-`>=240k` new turns once with a one-resend override; nudges once at `160k`),
+`>=400k` near-compaction turns once with a one-resend override; nudges once
+for active `160k–399k` sessions to finish small fixes via a narrow subagent),
 `PostToolUse` (auto-trims `>16 KB` parent tool outputs while saving the full
 file to scratch), and `Stop` (active-turn gate with per-step marker re-arming
 on `verification-theater`, `negative-constraint-violation`,
