@@ -110,7 +110,8 @@ default models), `PreInvocation` (blocks `>=15m` idle `>=200k` resumes and
 `>=400k` near-compaction turns once with a one-resend override; nudges once
 for active `160k–399k` sessions to finish small fixes via a narrow subagent),
 `PostToolUse` (auto-trims `>16 KB` parent tool outputs while saving the full
-file to scratch), and `Stop` (active-turn gate with per-step marker re-arming
+file to scratch, skipping `SKILL.md`/`AGENTS.md`/`GEMINI.md`/`CLAUDE.md` and
+`/skills/*.md`/`/rules/*.md`), and `Stop` (active-turn gate with per-step marker re-arming
 on `verification-theater`, `negative-constraint-violation`,
 `unbacked-command-handoff`, and `undocumented-behavior-change` when pinned,
 ignoring `/tmp` and scratch paths; stepped context-rot guards at 180k, 260k,
