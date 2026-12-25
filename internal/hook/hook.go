@@ -6,7 +6,10 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"time"
+	"unicode/utf8"
 
 	"qaunxi/internal/analyze"
 	"qaunxi/internal/playbook"
@@ -15,14 +18,25 @@ import (
 
 // AntigravityInput models the stdin JSON payload from Antigravity hooks.json events.
 type AntigravityInput struct {
-	HookEventName      string `json:"hookEventName"`
-	ConversationID     string `json:"conversationId"`
-	RootConversationID string `json:"rootConversationId"`
-	TranscriptPath     string `json:"transcriptPath"`
-	ModelName          string `json:"modelName"`
-	TerminationReason  string `json:"terminationReason"`
-	FullyIdle          *bool  `json:"fullyIdle"`
-	ContinuationActive bool   `json:"continuationActive"`
+	HookEventName         string `json:"hookEventName"`
+	ConversationID        string `json:"conversationId"`
+	RootConversationID    string `json:"rootConversationId"`
+	TranscriptPath        string `json:"transcriptPath"`
+	ArtifactDirectoryPath string `json:"artifactDirectoryPath"`
+	ModelName             string `json:"modelName"`
+	TerminationReason     string `json:"terminationReason"`
+	FullyIdle             *bool  `json:"fullyIdle"`
+	ContinuationActive    bool   `json:"continuationActive"`
+	InvocationNum         int    `json:"invocationNum"`
+	InitialNumSteps       int    `json:"initialNumSteps"`
+	StepIdx               int    `json:"stepIdx"`
+	Result                string `json:"result"`
+	Error                 string `json:"error"`
+	ToolCall              *struct {
+		ID   string         `json:"id"`
+		Name string         `json:"name"`
+		Args map[string]any `json:"args"`
+	} `json:"toolCall"`
 }
 
 // GenericStopInput models Claude Code / Codex hook stdin JSON payloads.
@@ -64,11 +78,195 @@ func HandleAntigravity(stdin io.Reader, storePath, stateDir string) ([]byte, err
 	switch in.HookEventName {
 	case "SessionStart":
 		return handleAGYSessionStart(in)
+	case "PreInvocation":
+		return handleAGYPreInvocationAt(in, stateDir, time.Now())
+	case "PostToolUse":
+		return handleAGYPostToolUse(in, stateDir)
 	case "Stop":
 		return handleAGYStop(in, storePath, stateDir)
 	default:
 		return []byte(`{}`), nil
 	}
+}
+
+func isAGYSubagent(in AntigravityInput) bool {
+	return in.RootConversationID != "" && in.ConversationID != "" && in.ConversationID != in.RootConversationID
+}
+
+func handleAGYPreInvocationAt(in AntigravityInput, stateDir string, now time.Time) ([]byte, error) {
+	empty := []byte(`{}`)
+	if isAGYSubagent(in) {
+		return empty, nil
+	}
+	path := expandTilde(in.TranscriptPath)
+	if path == "" {
+		return empty, nil
+	}
+	if _, err := os.Stat(path); err != nil {
+		return empty, nil
+	}
+	tr, err := trace.ParseFile(path, "antigravity", trace.DefaultParseOptions())
+	if err != nil {
+		return empty, nil
+	}
+	var lastStep int
+	var lastCtx int64
+	var lastTS time.Time
+	for _, st := range tr.Steps {
+		if st.Source == "assistant" && st.ContextTokens > 0 {
+			lastStep = st.Index
+			lastCtx = st.ContextTokens
+			lastTS = st.Timestamp
+		}
+	}
+	if lastCtx == 0 {
+		return empty, nil
+	}
+	sessKey := sanitizeKey(in.ConversationID)
+	if sessKey == "" {
+		sessKey = sanitizeKey(tr.ID)
+	}
+
+	// Guard 1: Idle cold-prefill resume shield (>=200k tokens, >=15m idle, new user turn).
+	if in.InvocationNum == 0 && lastCtx >= 200000 && !lastTS.IsZero() && now.Sub(lastTS) >= 15*time.Minute {
+		key := fmt.Sprintf("%s__idle-resume-step%d", sessKey, lastStep)
+		if !hasMarker(stateDir, key) {
+			writeMarker(stateDir, key)
+			writeMarker(stateDir, sessKey+"__preinv-160k")
+			kTok := float64(lastCtx) / 1000.0
+			idle := formatIdleDuration(now.Sub(lastTS))
+			msg := fmt.Sprintf("qaunxi cache guard: this session is at %.1fk tokens and was idle %s. Resuming now triggers a full ~%.0fk cold prefill (20x-25x cached price). Run /new for a fresh session — or resend your message once to override.", kTok, idle, kTok)
+			return json.Marshal(map[string]any{
+				"injectSteps": []map[string]any{
+					{"errorMessage": map[string]string{"userMessage": msg}},
+				},
+				"terminationBehavior": "terminate",
+			})
+		}
+		return empty, nil
+	}
+
+	// Guard 2: Fat-session new-turn shield (>=240k tokens on invocationNum == 0).
+	if in.InvocationNum == 0 && lastCtx >= 240000 {
+		key := fmt.Sprintf("%s__fat-turn-step%d", sessKey, lastStep)
+		if !hasMarker(stateDir, key) {
+			writeMarker(stateDir, key)
+			kTok := float64(lastCtx) / 1000.0
+			msg := fmt.Sprintf("qaunxi context guard: this session is already at %.1fk tokens (past the 180k-200k rot/cost zone; each follow-up pays heavy cross-model cold prefills). Run /new for a fresh session — or resend your message once to continue here.", kTok)
+			return json.Marshal(map[string]any{
+				"injectSteps": []map[string]any{
+					{"errorMessage": map[string]string{"userMessage": msg}},
+				},
+				"terminationBehavior": "terminate",
+			})
+		}
+	}
+
+	// Guard 3: Proactive 160k one-shot wrap-up nudge.
+	if lastCtx >= 160000 && lastCtx < 240000 {
+		key := sessKey + "__preinv-160k"
+		if !hasMarker(stateDir, key) {
+			writeMarker(stateDir, key)
+			kTok := float64(lastCtx) / 1000.0
+			msg := fmt.Sprintf("qaunxi efficiency guard: context reached %.1fk tokens (approaching the 180k rot and cost cliff). Finish this step concisely, delegate any remaining heavy reads or edits to subagents, keep tool outputs bounded, and wrap up with a fresh-session handoff before crossing 180k.", kTok)
+			return json.Marshal(map[string]any{
+				"injectSteps": []map[string]any{
+					{"systemMessage": map[string]string{"systemMessage": msg}},
+				},
+			})
+		}
+	}
+
+	return empty, nil
+}
+
+func handleAGYPostToolUse(in AntigravityInput, stateDir string) ([]byte, error) {
+	empty := []byte(`{}`)
+	if in.Result == "" || isAGYSubagent(in) {
+		return empty, nil
+	}
+	limit := 16384
+	if raw := strings.TrimSpace(os.Getenv("QAUNXI_TRIM_BYTES")); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
+			limit = n
+		}
+	}
+	if len(in.Result) <= limit {
+		return empty, nil
+	}
+	sessKey := sanitizeKey(in.ConversationID)
+	if sessKey == "" {
+		sessKey = "session"
+	}
+	var savePath string
+	if art := expandTilde(in.ArtifactDirectoryPath); art != "" {
+		savePath = filepath.Join(art, "scratch", fmt.Sprintf("tool-step-%d.txt", in.StepIdx))
+	} else {
+		savePath = filepath.Join(stateDir, "trimmed", fmt.Sprintf("%s-step-%d.txt", sessKey, in.StepIdx))
+	}
+	if err := os.MkdirAll(filepath.Dir(savePath), 0o700); err != nil {
+		return empty, nil
+	}
+	if err := os.WriteFile(savePath, []byte(in.Result), 0o600); err != nil {
+		return empty, nil
+	}
+	headBytes := 6000
+	tailBytes := 4000
+	if limit < 10000 {
+		headBytes = int(float64(limit) * 0.60)
+		tailBytes = int(float64(limit) * 0.25)
+	}
+	if headBytes+tailBytes >= len(in.Result) {
+		return empty, nil
+	}
+	head := utf8Head(in.Result, headBytes)
+	tail := utf8Tail(in.Result, tailBytes)
+	omitted := len(in.Result) - len(head) - len(tail)
+	if omitted <= 0 {
+		return empty, nil
+	}
+	estKTok := omitted / 4000
+	if estKTok < 1 {
+		estKTok = 1
+	}
+	notice := fmt.Sprintf("\n\n... [qaunxi trimmed %d bytes (~%dk tok) from parent context; full output saved to %s — read targeted line ranges or delegate to a subagent if needed] ...\n\n", omitted, estKTok, savePath)
+	return json.Marshal(map[string]string{
+		"overwriteResult": head + notice + tail,
+	})
+}
+
+func formatIdleDuration(d time.Duration) string {
+	if d >= time.Hour {
+		h := int(d / time.Hour)
+		m := int((d % time.Hour) / time.Minute)
+		if m > 0 {
+			return fmt.Sprintf("%dh%dm", h, m)
+		}
+		return fmt.Sprintf("%dh", h)
+	}
+	return fmt.Sprintf("%dm", int(d/time.Minute))
+}
+
+func utf8Head(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	i := maxBytes
+	for i > 0 && !utf8.RuneStart(s[i]) {
+		i--
+	}
+	return s[:i]
+}
+
+func utf8Tail(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	i := len(s) - maxBytes
+	for i < len(s) && !utf8.RuneStart(s[i]) {
+		i++
+	}
+	return s[i:]
 }
 
 func handleAGYSessionStart(in AntigravityInput) ([]byte, error) {

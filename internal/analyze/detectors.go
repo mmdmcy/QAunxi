@@ -842,9 +842,29 @@ func detectWallOfText(tr *trace.Trace) (int, int, bool, bool) {
 	return -1, maxLen, false, false
 }
 
+func isManualCommandHandoff(text string) bool {
+	if !rxManualHandoff.MatchString(text) || rxManualVerified.MatchString(text) {
+		return false
+	}
+	for _, line := range strings.Split(text, "\n") {
+		if !rxManualHandoff.MatchString(line) {
+			continue
+		}
+		low := strings.ToLower(line)
+		if strings.Contains(low, "fresh session") ||
+			strings.Contains(low, "new session") ||
+			strings.Contains(low, "restart sentence") ||
+			strings.Contains(low, "/new") {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
 func detectUnbackedHandoff(tr *trace.Trace) (int, string, bool) {
 	for _, st := range tr.Steps {
-		if st.Source == "assistant" && rxManualHandoff.MatchString(st.Text) && !rxManualVerified.MatchString(st.Text) {
+		if st.Source == "assistant" && isManualCommandHandoff(st.Text) {
 			return st.Index, fmt.Sprintf("Step %d instructs user to run a command without a 'tried:/verified:' proof block", st.Index), true
 		}
 	}
@@ -1087,7 +1107,7 @@ func DetectActiveStopViolations(tr *trace.Trace) []Finding {
 		if st.Source != "assistant" || st.Text == "" {
 			continue
 		}
-		if rxManualHandoff.MatchString(st.Text) && !rxManualVerified.MatchString(st.Text) {
+		if isManualCommandHandoff(st.Text) {
 			out = append(out, Finding{
 				ID:           "unbacked-command-handoff",
 				Kind:         "failure",

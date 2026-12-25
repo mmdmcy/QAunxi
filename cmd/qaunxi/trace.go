@@ -56,7 +56,7 @@ Usage:
 }
 
 func printHookUsage() {
-	fmt.Println(`qaunxi hook — fail-open SessionStart/Stop hook handler
+	fmt.Println(`qaunxi hook — fail-open SessionStart/PreInvocation/PostToolUse/Stop hook handler
 
 Usage:
   qaunxi hook <antigravity|claude|codex> [--store PATH] [--state-dir DIR]`)

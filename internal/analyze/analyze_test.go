@@ -736,6 +736,36 @@ func TestCostEstimationAndEfficiencyDetectors(t *testing.T) {
 	}
 }
 
+func TestManualCommandHandoffSkipsSessionRestart(t *testing.T) {
+	handoff := &trace.Trace{
+		ID: "session-handoff",
+		Steps: []trace.Step{
+			{Index: 0, Source: "user", Text: "Finish up"},
+			{Index: 1, Source: "assistant", Text: "All done. For follow-up work, paste this in a fresh session:\n> Continue the audit."},
+		},
+	}
+	if hasID(Analyze(handoff).Failures, "unbacked-command-handoff") {
+		t.Fatal("fresh-session handoff falsely triggered unbacked-command-handoff")
+	}
+	if hasID(DetectActiveStopViolations(handoff), "unbacked-command-handoff") {
+		t.Fatal("fresh-session handoff falsely triggered active unbacked-command-handoff")
+	}
+
+	realCmd := &trace.Trace{
+		ID: "unbacked-cmd",
+		Steps: []trace.Step{
+			{Index: 0, Source: "user", Text: "Fix it"},
+			{Index: 1, Source: "assistant", Text: "Paste this into your terminal:\nrm -rf /tmp/example"},
+		},
+	}
+	if !hasID(Analyze(realCmd).Failures, "unbacked-command-handoff") {
+		t.Fatal("expected unbacked-command-handoff on unverified terminal command")
+	}
+	if !hasID(DetectActiveStopViolations(realCmd), "unbacked-command-handoff") {
+		t.Fatal("expected active unbacked-command-handoff on unverified terminal command")
+	}
+}
+
 func ids(fs []Finding) []string {
 	out := make([]string, len(fs))
 	for i, f := range fs {

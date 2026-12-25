@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"qaunxi/internal/playbook"
 )
@@ -483,6 +484,171 @@ func TestHandleAntigravityCostAndContextGuards(t *testing.T) {
 	if err != nil || !strings.Contains(string(outClean), `"allow"`) {
 		t.Fatalf("expected allow on clean low-cost session, got %s (err=%v)", outClean, err)
 	}
+}
+
+func TestHandleAntigravityPreInvocationGuards(t *testing.T) {
+	dir := t.TempDir()
+	stateDir := filepath.Join(dir, "state")
+	now := time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
+
+	writeTrace := func(name string, lines []string) string {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+
+	// 1. Idle >=15m on >=200k session blocks once with terminate, then allows on override resend.
+	idlePath := writeTrace("idle220k.jsonl", []string{
+		`{"step_index":0,"created_at":"2026-12-25T11:30:00Z","source":"USER_EXPLICIT","type":"USER_INPUT","content":"<USER_REQUEST>\nWork\n</USER_REQUEST>"}`,
+		`{"step_index":1,"created_at":"2026-12-25T11:35:00Z","source":"MODEL","type":"PLANNER_RESPONSE","model":"gemini-4-neon-high","input_tokens":20000,"cache_read_tokens":200000,"output_tokens":300,"thinking":"ok"}`,
+	})
+	idleIn := AntigravityInput{
+		HookEventName:      "PreInvocation",
+		ConversationID:     "conv-idle",
+		RootConversationID: "conv-idle",
+		TranscriptPath:     idlePath,
+		InvocationNum:      0,
+	}
+	out1, err := handleAGYPreInvocationAt(idleIn, stateDir, now)
+	if err != nil || !strings.Contains(string(out1), `"terminate"`) || !strings.Contains(string(out1), "qaunxi cache guard") {
+		t.Fatalf("expected terminate on idle 220k resume, got %s (err=%v)", out1, err)
+	}
+	out2, err := handleAGYPreInvocationAt(idleIn, stateDir, now)
+	if err != nil || string(out2) != "{}" {
+		t.Fatalf("expected override allow on second attempt, got %s (err=%v)", out2, err)
+	}
+
+	// 2. Fat >=240k session new turn blocks once, then allows on override.
+	fatPath := writeTrace("fat260k.jsonl", []string{
+		`{"step_index":0,"created_at":"2026-12-25T11:58:00Z","source":"USER_EXPLICIT","type":"USER_INPUT","content":"<USER_REQUEST>\nWork\n</USER_REQUEST>"}`,
+		`{"step_index":1,"created_at":"2026-12-25T11:59:00Z","source":"MODEL","type":"PLANNER_RESPONSE","model":"gemini-4-neon-high","input_tokens":20000,"cache_read_tokens":240000,"output_tokens":300,"thinking":"ok"}`,
+	})
+	fatIn := AntigravityInput{
+		HookEventName:      "PreInvocation",
+		ConversationID:     "conv-fat",
+		RootConversationID: "conv-fat",
+		TranscriptPath:     fatPath,
+		InvocationNum:      0,
+	}
+	outFat1, err := handleAGYPreInvocationAt(fatIn, stateDir, now)
+	if err != nil || !strings.Contains(string(outFat1), `"terminate"`) || !strings.Contains(string(outFat1), "qaunxi context guard") {
+		t.Fatalf("expected terminate on fat 260k turn, got %s (err=%v)", outFat1, err)
+	}
+	outFat2, err := handleAGYPreInvocationAt(fatIn, stateDir, now)
+	if err != nil || string(outFat2) != "{}" {
+		t.Fatalf("expected override allow on fat 260k resend, got %s (err=%v)", outFat2, err)
+	}
+
+	// 3. Proactive 160k nudge fires once as systemMessage.
+	nudgePath := writeTrace("nudge170k.jsonl", []string{
+		`{"step_index":0,"created_at":"2026-12-25T11:58:00Z","source":"USER_EXPLICIT","type":"USER_INPUT","content":"<USER_REQUEST>\nWork\n</USER_REQUEST>"}`,
+		`{"step_index":1,"created_at":"2026-12-25T11:59:00Z","source":"MODEL","type":"PLANNER_RESPONSE","model":"gemini-4-neon-high","input_tokens":10000,"cache_read_tokens":160000,"output_tokens":300,"thinking":"ok"}`,
+	})
+	nudgeIn := AntigravityInput{
+		HookEventName:      "PreInvocation",
+		ConversationID:     "conv-nudge",
+		RootConversationID: "conv-nudge",
+		TranscriptPath:     nudgePath,
+		InvocationNum:      1,
+	}
+	outN1, err := handleAGYPreInvocationAt(nudgeIn, stateDir, now)
+	if err != nil || !strings.Contains(string(outN1), "systemMessage") || !strings.Contains(string(outN1), "170.0k") {
+		t.Fatalf("expected one-shot 160k nudge, got %s (err=%v)", outN1, err)
+	}
+	outN2, err := handleAGYPreInvocationAt(nudgeIn, stateDir, now)
+	if err != nil || string(outN2) != "{}" {
+		t.Fatalf("expected silent repeat after 160k nudge, got %s (err=%v)", outN2, err)
+	}
+
+	// 4. Subagent is skipped even on idle >=200k.
+	subIn := idleIn
+	subIn.ConversationID = "sub-1"
+	outSub, err := handleAGYPreInvocationAt(subIn, stateDir, now)
+	if err != nil || string(outSub) != "{}" {
+		t.Fatalf("expected subagent skip, got %s (err=%v)", outSub, err)
+	}
+
+	// 5. Active <160k session is untouched.
+	smallPath := writeTrace("small.jsonl", []string{
+		`{"step_index":0,"created_at":"2026-12-25T11:59:00Z","source":"MODEL","type":"PLANNER_RESPONSE","model":"gemini-4-neon-high","input_tokens":10000,"cache_read_tokens":40000,"output_tokens":300,"thinking":"ok"}`,
+	})
+	smallIn := AntigravityInput{
+		HookEventName:      "PreInvocation",
+		ConversationID:     "conv-small",
+		RootConversationID: "conv-small",
+		TranscriptPath:     smallPath,
+		InvocationNum:      0,
+	}
+	outSmall, err := handleAGYPreInvocationAt(smallIn, stateDir, now)
+	if err != nil || string(outSmall) != "{}" {
+		t.Fatalf("expected empty output on small active session, got %s (err=%v)", outSmall, err)
+	}
+}
+
+func TestHandleAntigravityPostToolUseTrim(t *testing.T) {
+	dir := t.TempDir()
+	artDir := filepath.Join(dir, "art")
+	stateDir := filepath.Join(dir, "state")
+
+	headMarker := "Command exited with code 0.\nHEAD_MARKER\n"
+	tailMarker := "\nTAIL_SUMMARY_OK"
+	big := headMarker + strings.Repeat("middle line content é\n", 1200) + tailMarker
+
+	in := AntigravityInput{
+		HookEventName:         "PostToolUse",
+		ConversationID:        "conv-trim",
+		RootConversationID:    "conv-trim",
+		ArtifactDirectoryPath: artDir,
+		StepIdx:               7,
+		Result:                big,
+	}
+	out, err := HandleAntigravity(mustJSONReader(t, in), "", stateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var res map[string]string
+	if err := json.Unmarshal(out, &res); err != nil {
+		t.Fatalf("invalid json %s: %v", out, err)
+	}
+	trimmed := res["overwriteResult"]
+	if trimmed == "" || len(trimmed) >= len(big) {
+		t.Fatalf("expected trimmed overwriteResult shorter than %d, got %d", len(big), len(trimmed))
+	}
+	if !strings.Contains(trimmed, "HEAD_MARKER") || !strings.Contains(trimmed, "TAIL_SUMMARY_OK") || !strings.Contains(trimmed, "qaunxi trimmed") {
+		t.Fatalf("trimmed output missing head/tail/notice: %q", trimmed[:200])
+	}
+	savedPath := filepath.Join(artDir, "scratch", "tool-step-7.txt")
+	saved, err := os.ReadFile(savedPath)
+	if err != nil || string(saved) != big {
+		t.Fatalf("expected full raw output saved at %s (err=%v)", savedPath, err)
+	}
+
+	// Subagent output is never trimmed.
+	sub := in
+	sub.ConversationID = "sub-child"
+	outSub, err := HandleAntigravity(mustJSONReader(t, sub), "", stateDir)
+	if err != nil || string(outSub) != "{}" {
+		t.Fatalf("expected subagent output untouched, got %s (err=%v)", outSub, err)
+	}
+
+	// Small output is never trimmed.
+	small := in
+	small.Result = "Command exited with code 0.\nshort output\n"
+	outSmall, err := HandleAntigravity(mustJSONReader(t, small), "", stateDir)
+	if err != nil || string(outSmall) != "{}" {
+		t.Fatalf("expected small output untouched, got %s (err=%v)", outSmall, err)
+	}
+}
+
+func mustJSONReader(t *testing.T, v any) *strings.Reader {
+	t.Helper()
+	b, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.NewReader(string(b))
 }
 
 func jsonNum(n int) string {
