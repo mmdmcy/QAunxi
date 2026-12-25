@@ -11,14 +11,43 @@ import (
 	"qaunxi/internal/playbook"
 )
 
+func assertUserOnlyNotice(t *testing.T, raw []byte, wantSubstr string) {
+	t.Helper()
+	var payload struct {
+		InjectSteps []struct {
+			SystemMessage *struct {
+				SystemMessage string            `json:"systemMessage"`
+				Metadata      map[string]string `json:"metadata"`
+			} `json:"systemMessage"`
+			ErrorMessage any `json:"errorMessage"`
+		} `json:"injectSteps"`
+		TerminationBehavior string `json:"terminationBehavior"`
+	}
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		t.Fatalf("invalid json %s: %v", raw, err)
+	}
+	if payload.TerminationBehavior != "" {
+		t.Fatalf("expected non-blocking output, got terminationBehavior=%q in %s", payload.TerminationBehavior, raw)
+	}
+	if len(payload.InjectSteps) != 1 || payload.InjectSteps[0].SystemMessage == nil || payload.InjectSteps[0].ErrorMessage != nil {
+		t.Fatalf("expected single user-only systemMessage step, got %s", raw)
+	}
+	sm := payload.InjectSteps[0].SystemMessage
+	if sm.SystemMessage != "" {
+		t.Fatalf("expected empty model-visible systemMessage, got %q", sm.SystemMessage)
+	}
+	md := sm.Metadata["user_markdown"]
+	if !strings.Contains(md, wantSubstr) {
+		t.Fatalf("expected user_markdown containing %q, got %q", wantSubstr, md)
+	}
+}
+
 func TestHandleAntigravitySessionStart(t *testing.T) {
 	out, err := HandleAntigravity(strings.NewReader(`{"hookEventName":"SessionStart","modelName":"gemini-4-neon-medium"}`), "", t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(out), "injectSteps") || !strings.Contains(string(out), "gemini-4-neon-medium") {
-		t.Fatalf("expected low/medium warning, got %s", out)
-	}
+	assertUserOnlyNotice(t, out, "gemini-4-neon-medium")
 
 	out2, err := HandleAntigravity(strings.NewReader(`{"hookEventName":"SessionStart","modelName":"gemini-4-neon-high"}`), "", t.TempDir())
 	if err != nil {
@@ -112,8 +141,8 @@ func TestHandleAntigravityContextGuard(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(out), `"continue"`) || !strings.Contains(string(out), "180k rot zone") {
-		t.Fatalf("expected context guard warning, got %s", out)
+	if string(out) != `{"decision":"allow"}` {
+		t.Fatalf("expected Stop to allow without injecting context notice, got %s", out)
 	}
 }
 
@@ -268,7 +297,7 @@ func TestHandleAntigravitySteppedContextGuard(t *testing.T) {
 	storePath := filepath.Join(dir, "pb.json")
 	stateDir := filepath.Join(dir, "state")
 
-	// Gradual crossing: 185k -> 265k -> 345k fires once per threshold.
+	// Stop never blocks or injects context warnings at 185k, 265k, 345k, or 350k.
 	gradPath := filepath.Join(dir, "grad.jsonl")
 	gradPayload := `{"hookEventName":"Stop","conversationId":"conv-grad","rootConversationId":"conv-grad","transcriptPath":"` + gradPath + `","terminationReason":"NO_TOOL_CALL","fullyIdle":true,"continuationActive":false}`
 	writeCtx := func(p string, cache int) {
@@ -281,41 +310,11 @@ func TestHandleAntigravitySteppedContextGuard(t *testing.T) {
 		}
 	}
 
-	writeCtx(gradPath, 180000) // 185k
-	out, _ := HandleAntigravity(strings.NewReader(gradPayload), storePath, stateDir)
-	if !strings.Contains(string(out), "180k rot zone") || !strings.Contains(string(out), "paste-ready restart sentence") {
-		t.Fatalf("expected 180k guard, got %s", out)
-	}
-	if out2, _ := HandleAntigravity(strings.NewReader(gradPayload), storePath, stateDir); !strings.Contains(string(out2), `"allow"`) {
-		t.Fatalf("expected allow after 180k guard marked, got %s", out2)
-	}
-
-	writeCtx(gradPath, 260000) // 265k
-	out, _ = HandleAntigravity(strings.NewReader(gradPayload), storePath, stateDir)
-	if !strings.Contains(string(out), "260k rot zone") {
-		t.Fatalf("expected 260k guard, got %s", out)
-	}
-
-	writeCtx(gradPath, 340000) // 345k
-	out, _ = HandleAntigravity(strings.NewReader(gradPayload), storePath, stateDir)
-	if !strings.Contains(string(out), "340k rot zone") {
-		t.Fatalf("expected 340k guard, got %s", out)
-	}
-
-	// Jump straight to 350k: fires 340k ONCE and marks lower thresholds so it never spams.
-	jumpPath := filepath.Join(dir, "jump.jsonl")
-	jumpPayload := `{"hookEventName":"Stop","conversationId":"conv-jump","rootConversationId":"conv-jump","transcriptPath":"` + jumpPath + `","terminationReason":"NO_TOOL_CALL","fullyIdle":true,"continuationActive":false}`
-	writeCtx(jumpPath, 345000) // 350k
-	out, _ = HandleAntigravity(strings.NewReader(jumpPayload), storePath, stateDir)
-	if !strings.Contains(string(out), "340k rot zone") {
-		t.Fatalf("expected 340k guard on jump to 350k, got %s", out)
-	}
-	if out2, _ := HandleAntigravity(strings.NewReader(jumpPayload), storePath, stateDir); !strings.Contains(string(out2), `"allow"`) {
-		t.Fatalf("expected allow on repeat stop after 350k jump, got %s", out2)
-	}
-	for _, k := range []string{"context-guard-180k", "context-guard-260k", "context-guard-340k"} {
-		if !hasMarker(stateDir, "conv-jump__"+k) {
-			t.Fatalf("expected marker %s to be written on 350k jump", k)
+	for _, cache := range []int{180000, 260000, 340000, 345000} {
+		writeCtx(gradPath, cache)
+		out, err := HandleAntigravity(strings.NewReader(gradPayload), storePath, stateDir)
+		if err != nil || string(out) != `{"decision":"allow"}` {
+			t.Fatalf("expected allow at cache=%d, got %s (err=%v)", cache, out, err)
 		}
 	}
 }
@@ -447,17 +446,17 @@ func TestHandleAntigravityCostAndContextGuards(t *testing.T) {
 		return `{"hookEventName":"Stop","conversationId":"` + conv + `","rootConversationId":"` + conv + `","transcriptPath":"` + path + `","terminationReason":"NO_TOOL_CALL","fullyIdle":true,"continuationActive":false}`
 	}
 
-	// Context guard includes est cost and cache hit telemetry.
+	// Stop never blocks or injects context or cost notices into the model.
 	ctxPath := writeTrace("ctx-cost.jsonl", []string{
 		`{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","content":"<USER_REQUEST>\nAudit\n</USER_REQUEST>"}`,
 		`{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","model":"gemini-4-neon-high","input_tokens":10000,"cache_read_tokens":185000,"output_tokens":500,"thinking":"done","content":"Summary complete."}`,
 	})
 	outCtx, err := HandleAntigravity(strings.NewReader(stopReq("conv-ctx-cost", ctxPath)), storePath, stateDir)
-	if err != nil || !strings.Contains(string(outCtx), "est $") || !strings.Contains(string(outCtx), "cache ") {
-		t.Fatalf("expected cost/cache telemetry in context guard, got %s (err=%v)", outCtx, err)
+	if err != nil || string(outCtx) != `{"decision":"allow"}` {
+		t.Fatalf("expected allow on high-context stop, got %s (err=%v)", outCtx, err)
 	}
 
-	// Below 180k context, repeated cold-prefill spikes trigger one-shot cache-cost-guard.
+	// Repeated cold-prefill spikes also allow on Stop.
 	spikePath := writeTrace("spike.jsonl", []string{
 		`{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","content":"<USER_REQUEST>\nWork\n</USER_REQUEST>"}`,
 		`{"step_index":1,"created_at":"2026-12-25T10:00:00Z","source":"MODEL","type":"PLANNER_RESPONSE","model":"gemini-4-neon-high","input_tokens":12000,"cache_read_tokens":100000,"output_tokens":500,"thinking":"a"}`,
@@ -466,13 +465,8 @@ func TestHandleAntigravityCostAndContextGuards(t *testing.T) {
 		`{"step_index":4,"created_at":"2026-12-25T12:00:00Z","source":"MODEL","type":"PLANNER_RESPONSE","model":"gemini-4-neon-high","input_tokens":120000,"cache_read_tokens":10000,"output_tokens":500,"thinking":"d","content":"Ready."}`,
 	})
 	outSpike, err := HandleAntigravity(strings.NewReader(stopReq("conv-spike", spikePath)), storePath, stateDir)
-	if err != nil || !strings.Contains(string(outSpike), `"continue"`) || !strings.Contains(string(outSpike), "qaunxi cost guard") {
-		t.Fatalf("expected continue with cost guard on spikes, got %s (err=%v)", outSpike, err)
-	}
-	// Repeat on same conversation must allow (one-shot marker).
-	outSpike2, err := HandleAntigravity(strings.NewReader(stopReq("conv-spike", spikePath)), storePath, stateDir)
-	if err != nil || !strings.Contains(string(outSpike2), `"allow"`) {
-		t.Fatalf("expected allow on repeat cost guard, got %s (err=%v)", outSpike2, err)
+	if err != nil || string(outSpike) != `{"decision":"allow"}` {
+		t.Fatalf("expected allow on spike stop, got %s (err=%v)", outSpike, err)
 	}
 
 	// Clean low-cost session allows.
@@ -499,7 +493,7 @@ func TestHandleAntigravityPreInvocationGuards(t *testing.T) {
 		return p
 	}
 
-	// 1. Idle >=15m on >=200k session blocks once with terminate, then allows on override resend.
+	// 1. Idle >=15m on >=200k session emits a one-shot user-only notice (never blocks, invisible to model).
 	idlePath := writeTrace("idle220k.jsonl", []string{
 		`{"step_index":0,"created_at":"2026-12-25T11:30:00Z","source":"USER_EXPLICIT","type":"USER_INPUT","content":"<USER_REQUEST>\nWork\n</USER_REQUEST>"}`,
 		`{"step_index":1,"created_at":"2026-12-25T11:35:00Z","source":"MODEL","type":"PLANNER_RESPONSE","model":"gemini-4-neon-high","input_tokens":20000,"cache_read_tokens":200000,"output_tokens":300,"thinking":"ok"}`,
@@ -512,15 +506,16 @@ func TestHandleAntigravityPreInvocationGuards(t *testing.T) {
 		InvocationNum:      0,
 	}
 	out1, err := handleAGYPreInvocationAt(idleIn, stateDir, now)
-	if err != nil || !strings.Contains(string(out1), `"terminate"`) || !strings.Contains(string(out1), "qaunxi cache guard") {
-		t.Fatalf("expected terminate on idle 220k resume, got %s (err=%v)", out1, err)
+	if err != nil {
+		t.Fatal(err)
 	}
+	assertUserOnlyNotice(t, out1, "cold prefill")
 	out2, err := handleAGYPreInvocationAt(idleIn, stateDir, now)
 	if err != nil || string(out2) != "{}" {
-		t.Fatalf("expected override allow on second attempt, got %s (err=%v)", out2, err)
+		t.Fatalf("expected silent repeat on idle 220k, got %s (err=%v)", out2, err)
 	}
 
-	// 2. Active/hot 260k new turn does NOT terminate — nudges once via narrow subagent guidance.
+	// 2. Active/hot 260k new turn emits one-shot user-only notice (never blocks, invisible to model).
 	fatPath := writeTrace("hot260k.jsonl", []string{
 		`{"step_index":0,"created_at":"2026-12-25T11:58:00Z","source":"USER_EXPLICIT","type":"USER_INPUT","content":"<USER_REQUEST>\nWork\n</USER_REQUEST>"}`,
 		`{"step_index":1,"created_at":"2026-12-25T11:59:30Z","source":"MODEL","type":"PLANNER_RESPONSE","model":"gemini-4-neon-high","input_tokens":20000,"cache_read_tokens":240000,"output_tokens":300,"thinking":"ok"}`,
@@ -533,15 +528,16 @@ func TestHandleAntigravityPreInvocationGuards(t *testing.T) {
 		InvocationNum:      0,
 	}
 	outFat1, err := handleAGYPreInvocationAt(fatIn, stateDir, now)
-	if err != nil || strings.Contains(string(outFat1), `"terminate"`) || !strings.Contains(string(outFat1), "past the 180k rot/cost zone") || !strings.Contains(string(outFat1), "via a narrow subagent") {
-		t.Fatalf("expected non-blocking realistic nudge on hot 260k turn, got %s (err=%v)", outFat1, err)
+	if err != nil {
+		t.Fatal(err)
 	}
+	assertUserOnlyNotice(t, outFat1, "past 180k")
 	outFat2, err := handleAGYPreInvocationAt(fatIn, stateDir, now)
 	if err != nil || string(outFat2) != "{}" {
-		t.Fatalf("expected silent repeat after hot 260k nudge, got %s (err=%v)", outFat2, err)
+		t.Fatalf("expected silent repeat after hot 260k notice, got %s (err=%v)", outFat2, err)
 	}
 
-	// 2b. Near-compaction >=400k active new turn blocks once with terminate, then allows on override.
+	// 2b. Near-compaction >=400k active new turn emits one-shot user-only notice per session (never blocks).
 	nearPath := writeTrace("near410k.jsonl", []string{
 		`{"step_index":0,"created_at":"2026-12-25T11:58:00Z","source":"USER_EXPLICIT","type":"USER_INPUT","content":"<USER_REQUEST>\nWork\n</USER_REQUEST>"}`,
 		`{"step_index":1,"created_at":"2026-12-25T11:59:30Z","source":"MODEL","type":"PLANNER_RESPONSE","model":"gemini-4-neon-high","input_tokens":20000,"cache_read_tokens":390000,"output_tokens":300,"thinking":"ok"}`,
@@ -554,33 +550,52 @@ func TestHandleAntigravityPreInvocationGuards(t *testing.T) {
 		InvocationNum:      0,
 	}
 	outNear1, err := handleAGYPreInvocationAt(nearIn, stateDir, now)
-	if err != nil || !strings.Contains(string(outNear1), `"terminate"`) || !strings.Contains(string(outNear1), "nearing auto-compaction") {
-		t.Fatalf("expected terminate on near-compaction 410k turn, got %s (err=%v)", outNear1, err)
+	if err != nil {
+		t.Fatal(err)
 	}
+	assertUserOnlyNotice(t, outNear1, "nearing auto-compaction")
 	outNear2, err := handleAGYPreInvocationAt(nearIn, stateDir, now)
 	if err != nil || string(outNear2) != "{}" {
-		t.Fatalf("expected override allow on near-compaction 410k resend, got %s (err=%v)", outNear2, err)
+		t.Fatalf("expected silent repeat on near-compaction 410k, got %s (err=%v)", outNear2, err)
+	}
+	// Advancing step_index past 400k does not re-emit the session-scoped near-compaction notice.
+	nearPath2 := writeTrace("near420k.jsonl", []string{
+		`{"step_index":0,"created_at":"2026-12-25T11:58:00Z","source":"USER_EXPLICIT","type":"USER_INPUT","content":"<USER_REQUEST>\nWork\n</USER_REQUEST>"}`,
+		`{"step_index":5,"created_at":"2026-12-25T11:59:30Z","source":"MODEL","type":"PLANNER_RESPONSE","model":"gemini-4-neon-high","input_tokens":20000,"cache_read_tokens":400000,"output_tokens":300,"thinking":"ok"}`,
+	})
+	nearIn2 := nearIn
+	nearIn2.TranscriptPath = nearPath2
+	outNear3, err := handleAGYPreInvocationAt(nearIn2, stateDir, now)
+	if err != nil || string(outNear3) != "{}" {
+		t.Fatalf("expected silent subsequent step >=400k, got %s (err=%v)", outNear3, err)
 	}
 
-	// 3. Proactive 170k nudge says "approaching the 180k rot/cost zone" once.
+	// 3. Mid-turn invocationNum > 0 is always silent; 170k fires user-only once at invocationNum == 0.
 	nudgePath := writeTrace("nudge170k.jsonl", []string{
 		`{"step_index":0,"created_at":"2026-12-25T11:58:00Z","source":"USER_EXPLICIT","type":"USER_INPUT","content":"<USER_REQUEST>\nWork\n</USER_REQUEST>"}`,
 		`{"step_index":1,"created_at":"2026-12-25T11:59:00Z","source":"MODEL","type":"PLANNER_RESPONSE","model":"gemini-4-neon-high","input_tokens":10000,"cache_read_tokens":160000,"output_tokens":300,"thinking":"ok"}`,
 	})
-	nudgeIn := AntigravityInput{
+	nudgeMid := AntigravityInput{
 		HookEventName:      "PreInvocation",
 		ConversationID:     "conv-nudge",
 		RootConversationID: "conv-nudge",
 		TranscriptPath:     nudgePath,
 		InvocationNum:      1,
 	}
-	outN1, err := handleAGYPreInvocationAt(nudgeIn, stateDir, now)
-	if err != nil || !strings.Contains(string(outN1), "systemMessage") || !strings.Contains(string(outN1), "approaching the 180k rot/cost zone") {
-		t.Fatalf("expected one-shot 170k approaching nudge, got %s (err=%v)", outN1, err)
+	outMid, err := handleAGYPreInvocationAt(nudgeMid, stateDir, now)
+	if err != nil || string(outMid) != "{}" {
+		t.Fatalf("expected silent mid-turn PreInvocation, got %s (err=%v)", outMid, err)
 	}
+	nudgeIn := nudgeMid
+	nudgeIn.InvocationNum = 0
+	outN1, err := handleAGYPreInvocationAt(nudgeIn, stateDir, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertUserOnlyNotice(t, outN1, "approaching 180k")
 	outN2, err := handleAGYPreInvocationAt(nudgeIn, stateDir, now)
 	if err != nil || string(outN2) != "{}" {
-		t.Fatalf("expected silent repeat after 160k nudge, got %s (err=%v)", outN2, err)
+		t.Fatalf("expected silent repeat after 160k notice, got %s (err=%v)", outN2, err)
 	}
 
 	// 4. Subagent is skipped even on idle >=200k.

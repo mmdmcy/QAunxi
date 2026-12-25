@@ -92,11 +92,13 @@ qaunxi trace experiment score runs.json
 # 7. Open the embedded local trace inspector
 qaunxi trace ui --addr 127.0.0.1:8787
 
-# 8. Fail-open SessionStart / Stop hook handler (stdin JSON -> stdout JSON)
+# 8. Fail-open SessionStart / PreInvocation / PostToolUse / Stop hook handler
 #    Stop gate checks active unresolved violations with per-step marker
 #    re-arming (verification-theater, negative-constraint-violation,
 #    unbacked-command-handoff, undocumented-behavior-change excluding
-#    /tmp and scratch paths) and stepped 180k/260k/340k context guards.
+#    /tmp and scratch paths). Context, compaction, and model-effort notices
+#    render strictly to the user via metadata.user_markdown (non-blocking,
+#    invisible to the model).
 qaunxi hook antigravity
 qaunxi hook claude
 qaunxi hook codex

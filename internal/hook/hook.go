@@ -93,9 +93,24 @@ func isAGYSubagent(in AntigravityInput) bool {
 	return in.RootConversationID != "" && in.ConversationID != "" && in.ConversationID != in.RootConversationID
 }
 
+func userOnlyNotice(md string) ([]byte, error) {
+	return json.Marshal(map[string]any{
+		"injectSteps": []map[string]any{
+			{
+				"systemMessage": map[string]any{
+					"systemMessage": "",
+					"metadata": map[string]string{
+						"user_markdown": md,
+					},
+				},
+			},
+		},
+	})
+}
+
 func handleAGYPreInvocationAt(in AntigravityInput, stateDir string, now time.Time) ([]byte, error) {
 	empty := []byte(`{}`)
-	if isAGYSubagent(in) {
+	if in.InvocationNum != 0 || isAGYSubagent(in) {
 		return empty, nil
 	}
 	path := expandTilde(in.TranscriptPath)
@@ -127,59 +142,43 @@ func handleAGYPreInvocationAt(in AntigravityInput, stateDir string, now time.Tim
 		sessKey = sanitizeKey(tr.ID)
 	}
 
-	// Guard 1: Idle cold-prefill resume shield (>=200k tokens, >=15m idle, new user turn).
-	if in.InvocationNum == 0 && lastCtx >= 200000 && !lastTS.IsZero() && now.Sub(lastTS) >= 15*time.Minute {
+	// User-only subtle notices: never block the turn and never inject context/token text into the model.
+	// Notice 1: Idle cold-prefill resume (>=200k tokens, >=15m idle, once per step).
+	if lastCtx >= 200000 && !lastTS.IsZero() && now.Sub(lastTS) >= 15*time.Minute {
 		key := fmt.Sprintf("%s__idle-resume-step%d", sessKey, lastStep)
 		if !hasMarker(stateDir, key) {
 			writeMarker(stateDir, key)
 			writeMarker(stateDir, sessKey+"__preinv-160k")
 			kTok := float64(lastCtx) / 1000.0
 			idle := formatIdleDuration(now.Sub(lastTS))
-			msg := fmt.Sprintf("qaunxi cache guard: this session is at %.1fk tokens and was idle %s. Resuming now triggers a full ~%.0fk cold prefill (20x-25x cached price). Run /new for a fresh session — or resend your message once to override.", kTok, idle, kTok)
-			return json.Marshal(map[string]any{
-				"injectSteps": []map[string]any{
-					{"errorMessage": map[string]string{"userMessage": msg}},
-				},
-				"terminationBehavior": "terminate",
-			})
+			return userOnlyNotice(fmt.Sprintf("*Context: %.1fk tokens after %s idle — resuming triggers a cold prefill; /new starts fresh.*", kTok, idle))
 		}
 		return empty, nil
 	}
 
-	// Guard 2: Near-compaction active new-turn shield (>=400k tokens on invocationNum == 0).
-	if in.InvocationNum == 0 && lastCtx >= 400000 {
-		key := fmt.Sprintf("%s__near-compact-step%d", sessKey, lastStep)
+	// Notice 2: Near-compaction (>=400k tokens, once per session).
+	if lastCtx >= 400000 {
+		key := sessKey + "__near-compact-400k"
 		if !hasMarker(stateDir, key) {
 			writeMarker(stateDir, key)
 			writeMarker(stateDir, sessKey+"__preinv-160k")
 			kTok := float64(lastCtx) / 1000.0
-			msg := fmt.Sprintf("qaunxi context guard: this session is at %.1fk tokens (nearing auto-compaction where history is lossily compressed). Start a fresh session (/new) — or resend your message once to continue here.", kTok)
-			return json.Marshal(map[string]any{
-				"injectSteps": []map[string]any{
-					{"errorMessage": map[string]string{"userMessage": msg}},
-				},
-				"terminationBehavior": "terminate",
-			})
+			return userOnlyNotice(fmt.Sprintf("*Context: %.1fk tokens — nearing auto-compaction; /new starts fresh.*", kTok))
 		}
 		return empty, nil
 	}
 
-	// Guard 3: Proactive one-shot wrap-up nudge for active 160k-399k contexts.
+	// Notice 3: One-shot subtle context marker across 160k-399k.
 	if lastCtx >= 160000 && lastCtx < 400000 {
 		key := sessKey + "__preinv-160k"
 		if !hasMarker(stateDir, key) {
 			writeMarker(stateDir, key)
 			kTok := float64(lastCtx) / 1000.0
-			zone := "approaching the 180k rot/cost zone"
+			zone := "approaching 180k"
 			if lastCtx >= 180000 {
-				zone = "past the 180k rot/cost zone"
+				zone = "past 180k"
 			}
-			msg := fmt.Sprintf("qaunxi efficiency guard: context is at %.1fk tokens (%s). Finish any already-diagnosed small fixes now via a narrow subagent rather than punting them to a new session; keep parent tool outputs bounded, and wrap up for a fresh session at the next clean task boundary (or before 400k compaction).", kTok, zone)
-			return json.Marshal(map[string]any{
-				"injectSteps": []map[string]any{
-					{"systemMessage": map[string]string{"systemMessage": msg}},
-				},
-			})
+			return userOnlyNotice(fmt.Sprintf("*Context: %.1fk tokens — %s; /new starts fresh.*", kTok, zone))
 		}
 	}
 
@@ -307,12 +306,7 @@ func utf8Tail(s string, maxBytes int) string {
 func handleAGYSessionStart(in AntigravityInput) ([]byte, error) {
 	low := strings.ToLower(strings.TrimSpace(in.ModelName))
 	if strings.HasSuffix(low, "-medium") || strings.HasSuffix(low, "-low") {
-		msg := fmt.Sprintf("qaunxi: session started on %s. Switch to Orchestrator or High/xhigh effort for multi-step work to prevent zero-thinking failures.", in.ModelName)
-		return json.Marshal(map[string]any{
-			"injectSteps": []map[string]any{
-				{"systemMessage": map[string]string{"systemMessage": msg}},
-			},
-		})
+		return userOnlyNotice(fmt.Sprintf("*Model: %s — High or xhigh effort is recommended for multi-step work.*", in.ModelName))
 	}
 	return []byte(`{}`), nil
 }
@@ -343,13 +337,11 @@ func handleAGYStop(in AntigravityInput, storePath, stateDir string) ([]byte, err
 	if err != nil {
 		return allow, nil
 	}
-	rep := analyze.Analyze(tr)
 	store, _ := playbook.Load(storePath)
-	vr := playbook.Verify(store, []analyze.Report{rep})
 
 	sessKey := sanitizeKey(in.ConversationID)
 	if sessKey == "" {
-		sessKey = sanitizeKey(rep.SessionID)
+		sessKey = sanitizeKey(tr.ID)
 	}
 
 	// Blocking regressions: verification-theater, negative-constraint-violation, unbacked-command-handoff, undocumented-behavior-change.
@@ -391,84 +383,9 @@ func handleAGYStop(in AntigravityInput, storePath, stateDir string) ([]byte, err
 		})
 	}
 
-	// Stepped context-rot guard: 180k, 260k, and 340k tokens (or compaction below 180k).
-	type ctxThreshold struct {
-		tokens int64
-		key    string
-		label  string
-	}
-	thresholds := []ctxThreshold{
-		{340000, "context-guard-340k", "340k"},
-		{260000, "context-guard-260k", "260k"},
-		{180000, "context-guard-180k", "180k"},
-	}
-	var crossed []ctxThreshold
-	for _, th := range thresholds {
-		if rep.Metrics.MaxContextTokens >= th.tokens {
-			crossed = append(crossed, th)
-		}
-	}
-	if len(crossed) > 0 {
-		highest := crossed[0]
-		key := sessKey + "__" + highest.key
-		if !hasMarker(stateDir, key) && !alreadyAdvisedFreshSession(tr) {
-			for _, th := range crossed {
-				writeMarker(stateDir, sessKey+"__"+th.key)
-			}
-			kTok := float64(rep.Metrics.MaxContextTokens) / 1000.0
-			msg := fmt.Sprintf("qaunxi context guard: session reached %.1fk tokens (%d compaction(s), >%s rot zone%s). Finish any already-diagnosed small fixes via a subagent now rather than punting them; once verified, wrap up, record remaining items in open items/changelog, and give one paste-ready restart sentence for a fresh session.", kTok, rep.Metrics.CompactionCount, highest.label, formatCostTelemetry(rep.Metrics))
-			if !vr.Clean {
-				msg += fmt.Sprintf(" (playbook: %d regressed, %d drifted)", vr.Regressed, vr.Drifted)
-			}
-			return json.Marshal(map[string]string{
-				"decision": "continue",
-				"reason":   msg,
-			})
-		}
-	} else if rep.Metrics.CompactionCount > 0 {
-		key := sessKey + "__context-guard-180k"
-		if !hasMarker(stateDir, key) && !alreadyAdvisedFreshSession(tr) {
-			writeMarker(stateDir, key)
-			kTok := float64(rep.Metrics.MaxContextTokens) / 1000.0
-			msg := fmt.Sprintf("qaunxi context guard: session reached %.1fk tokens (%d compaction(s), >180k rot zone%s). Finish any already-diagnosed small fixes via a subagent now rather than punting them; once verified, wrap up, record remaining items in open items/changelog, and give one paste-ready restart sentence for a fresh session.", kTok, rep.Metrics.CompactionCount, formatCostTelemetry(rep.Metrics))
-			if !vr.Clean {
-				msg += fmt.Sprintf(" (playbook: %d regressed, %d drifted)", vr.Regressed, vr.Drifted)
-			}
-			return json.Marshal(map[string]string{
-				"decision": "continue",
-				"reason":   msg,
-			})
-		}
-	} else if rep.Metrics.EstCostUSD >= 5.0 || (rep.Metrics.CacheMissSpikes >= 3 && (rep.Metrics.ModelSwitchUncachedTokens+rep.Metrics.IdleEvictionUncachedTokens) >= 300000) {
-		key := sessKey + "__cache-cost-guard"
-		if !hasMarker(stateDir, key) && !alreadyAdvisedFreshSession(tr) {
-			writeMarker(stateDir, key)
-			msg := fmt.Sprintf("qaunxi cost guard: session burned est $%.2f (cache %.1f%%, %d cold-prefill spike(s)). Wrap up cleanly or start a fresh session to avoid repeated uncached prefills.", rep.Metrics.EstCostUSD, rep.Metrics.CacheHitRatio*100, rep.Metrics.CacheMissSpikes)
-			return json.Marshal(map[string]string{
-				"decision": "continue",
-				"reason":   msg,
-			})
-		}
-	}
-
+	// Context, compaction, and cost notices are never enforced on Stop: Antigravity Stop has no
+	// user-only non-blocking channel, so `continue` would interrupt stopping and leak into the model.
 	return allow, nil
-}
-
-func formatCostTelemetry(m analyze.Metrics) string {
-	var parts []string
-	if m.EstCostUSD > 0 {
-		parts = append(parts, fmt.Sprintf("est $%.2f", m.EstCostUSD))
-	}
-	if m.TotalInputTokens+m.TotalCacheTokens > 0 {
-		parts = append(parts, fmt.Sprintf("cache %.1f%%", m.CacheHitRatio*100))
-	}
-	if m.CacheMissSpikes > 0 {
-		parts = append(parts, fmt.Sprintf("%d cold-prefill spike(s)", m.CacheMissSpikes))
-	}
-	if len(parts) == 0 {
-		return ""
-	}
-	return ", " + strings.Join(parts, ", ")
 }
 
 // HandleGeneric handles Claude Code and Codex SessionStart/Stop hook payloads.
@@ -517,17 +434,6 @@ func HandleGeneric(provider string, stdin io.Reader, storePath, stateDir string)
 	return json.Marshal(map[string]any{
 		"systemMessage": msg,
 	})
-}
-
-func alreadyAdvisedFreshSession(tr *trace.Trace) bool {
-	for i := len(tr.Steps) - 1; i >= 0; i-- {
-		s := tr.Steps[i]
-		if s.Source == "assistant" && s.Text != "" {
-			low := strings.ToLower(s.Text)
-			return strings.Contains(low, "fresh session") || strings.Contains(low, "new session") || strings.Contains(low, "wrap up")
-		}
-	}
-	return false
 }
 
 func expandTilde(p string) string {

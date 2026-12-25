@@ -135,7 +135,7 @@ func TestHookAntigravityCLI(t *testing.T) {
 	code, runErr, out := captureStdout(t, func() (int, error) {
 		return run([]string{"hook", "antigravity"})
 	})
-	if runErr != nil || code != 0 || !strings.Contains(out, "qaunxi:") {
+	if runErr != nil || code != 0 || !strings.Contains(out, `"user_markdown"`) || !strings.Contains(out, `"systemMessage":""`) || !strings.Contains(out, "gemini-4-neon-medium") {
 		t.Fatalf("hook antigravity failed: code=%d err=%v out=%q", code, runErr, out)
 	}
 }

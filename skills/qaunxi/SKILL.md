@@ -105,18 +105,18 @@ qaunxi trace verify <session-id>   # exit 0 clean, 1 regressed/drifted
 qaunxi trace ui --addr 127.0.0.1:8787
 ```
 
-Wire `qaunxi hook antigravity` for `SessionStart` (warns on `-low`/`-medium`
-default models), `PreInvocation` (blocks `>=15m` idle `>=200k` resumes and
-`>=400k` near-compaction turns once with a one-resend override; nudges once
-for active `160k–399k` sessions to finish small fixes via a narrow subagent),
-`PostToolUse` (auto-trims `>16 KB` parent tool outputs while saving the full
-file to scratch, skipping `SKILL.md`/`AGENTS.md`/`GEMINI.md`/`CLAUDE.md` and
-`/skills/*.md`/`/rules/*.md`), and `Stop` (active-turn gate with per-step marker re-arming
-on `verification-theater`, `negative-constraint-violation`,
+Wire `qaunxi hook antigravity` for `SessionStart` (subtle user-only notice on
+`-low`/`-medium` default models), `PreInvocation` (non-blocking user-only
+`metadata.user_markdown` notices at turn start for `>=15m` idle `>=200k`
+resumes, `>=400k` near-compaction, and `160k–399k` context thresholds; never
+blocks or sends context/token text to the model), `PostToolUse` (auto-trims
+`>16 KB` parent tool outputs while saving the full file to scratch, skipping
+`SKILL.md`/`AGENTS.md`/`GEMINI.md`/`CLAUDE.md` and `/skills/*.md`/`/rules/*.md`),
+and `Stop` (active-turn gate with per-step marker re-arming on
+`verification-theater`, `negative-constraint-violation`,
 `unbacked-command-handoff`, and `undocumented-behavior-change` when pinned,
-ignoring `/tmp` and scratch paths; stepped context-rot guards at 180k, 260k,
-and 340k tokens or after compaction enriched with est cost/cache telemetry,
-plus a one-shot `cache-cost-guard` on high-cost or cold-prefill-spike runs).
+ignoring `/tmp` and scratch paths; never blocks Stop for context, compaction,
+or cost).
 `qaunxi trace analyze` and `qaunxi trace compare` estimate API-equivalent USD
 cost (`EST_USD`), flag repeated model-switch/idle cold prefills
 (`cache-invalidation-spike`) and oversized parent tool outputs
