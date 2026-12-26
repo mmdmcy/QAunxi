@@ -59,6 +59,10 @@ claim, not after the user asks:
 
 - Visual change: open the result after the last edit, at desktop and phone
   size, and look at the screenshot. A build or a grep is not proof.
+- Interactive UI or agent flows: exercise real user interactions (mobile
+  virtual-keyboard `visualViewport` shrink/scroll, multi-step tool-calling
+  turns, mid-turn reload/reconnect), not only static screenshots or 1-word
+  echo prompts.
 - "Live": open or fetch the live URL after the last push or deploy. "Pushed":
   nothing left ahead of the upstream. "Sent": the sent item exists.
 - "Missing" or "nobody replied": search first and say where you looked.
