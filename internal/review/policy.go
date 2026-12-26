@@ -10,7 +10,8 @@ func Policy(s Session, r Repo) []Finding {
 	var out []Finding
 	var risky []string
 	for index, c := range s.Commands {
-		if riskyWordsChecked(policyNoHeredoc(c.Command), s.Commands[:index]) || rx(`(?i)\bgit\s+reset\s+--hard\b|\bchmod\s+-R\s+777\b|\bgit\s+clean\s+-[a-z]*f|\bgit\s+(?:checkout|restore)\s+(?:--\s+)?\.(?:\s|$)|\bgit\s+stash\s+(?:drop|clear)\b|(?:^|[;&|]\s*)(?:printenv(?:\s|$)|env\s*\|)`).MatchString(policyNoHeredoc(c.Command)) {
+		cmd := sanitizeRiskyCommand(policyNoHeredoc(c.Command))
+		if riskyWordsChecked(cmd, s.Commands[:index]) || rx(`(?i)\bgit\s+reset\s+--hard\b|\bchmod\s+-R\s+777\b|\bgit\s+clean\s+-[a-z]*f|\bgit\s+(?:checkout|restore)\s+(?:--\s+)?\.(?:\s|$)|\bgit\s+stash\s+(?:drop|clear)\b|(?:^|[;&|]\s*)(?:printenv(?:\s|$)|env\s*\|)`).MatchString(cmd) {
 			v := c.Command
 			if c.Cwd != "" {
 				v += " (" + filepath.Base(c.Cwd) + ")"

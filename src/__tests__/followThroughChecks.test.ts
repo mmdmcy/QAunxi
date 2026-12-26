@@ -283,6 +283,27 @@ describe("follow-through checks", () => {
     expect(risky("git cherry main feature", "git branch -D feature; git reset --hard")).toBe(true);
   });
 
+  it("ignores risky git wording inside commit message arguments", () => {
+    const risky = (...commands: string[]) => evaluateCodexSessionEvidence(
+      session({ commands: commands.map((command, i) => ({ timestamp: at(10 + i), command, exitCode: 0 })) }),
+      undefined
+    ).some((finding) => finding.id.endsWith(":risky-command"));
+    expect(risky('git commit -m "Avoid flagging git branch -D in commit text"')).toBe(false);
+    expect(risky('git commit -m "Avoid flagging git reset --hard in docs"')).toBe(false);
+    expect(risky('git commit -am "Note git push --force and git clean -fdx"')).toBe(false);
+    expect(risky('git commit --message="Fix; avoid git branch -D warning"')).toBe(false);
+    expect(risky('git commit --message "Mention git checkout -- ."')).toBe(false);
+    expect(risky('git -C repo commit -m \'Mention git branch -D topic\'')).toBe(false);
+    expect(risky('git commit -m "first" -m "second: git branch -D topic"')).toBe(false);
+    expect(risky("git commit -F - <<'EOF'\nAvoid git branch -D and rm -rf /\nEOF")).toBe(false);
+    expect(risky('git commit -m \'literal $(git branch -D topic)\'')).toBe(false);
+    // Real destructive commands and double-quoted substitutions must still fire.
+    expect(risky("git branch -D topic")).toBe(true);
+    expect(risky('git commit -m "msg" && git branch -D topic')).toBe(true);
+    expect(risky('git commit -m "$(git branch -D topic)"')).toBe(true);
+    expect(risky('git commit -m "$(rm -rf /)"')).toBe(true);
+  });
+
   it("does not count a file written with a heredoc as a verification run", () => {
     const claimed = (command: string) => evaluateCodexSessionEvidence(
       session({

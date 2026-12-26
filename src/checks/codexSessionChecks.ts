@@ -569,17 +569,253 @@ function parseTime(timestamp: string | undefined): number | undefined {
 // The words of each simple command in a shell line: split at ; & | and
 // newlines, then at spaces, parentheses, quotes and brackets (quotes drop out).
 function shellSegments(text: string): string[][] {
-  return withoutHeredocBodies(text)
+  return text
     .split(/[;&|\n]+/)
     .map((segment) => segment.split(/[\s()"'`[\]]+/).filter(Boolean))
     .filter((words) => words.length > 0);
+}
+
+interface ShellToken {
+  raw: string;
+  value: string;
+  start: number;
+  end: number;
+}
+
+function tokenizeStep(step: string): ShellToken[] {
+  const tokens: ShellToken[] = [];
+  const n = step.length;
+  for (let i = 0; i < n;) {
+    while (i < n && /\s/.test(step[i])) i++;
+    if (i >= n) break;
+    const start = i;
+    let value = "";
+    let quote: string | undefined;
+    while (i < n) {
+      const c = step[i];
+      if (!quote && /\s/.test(c)) break;
+      if (c === "\\" && quote !== "'" && i + 1 < n) {
+        value += step[++i];
+        i++;
+        continue;
+      }
+      if (quote) {
+        if (c === quote) quote = undefined;
+        else value += c;
+        i++;
+        continue;
+      }
+      if (c === "'" || c === "\"") {
+        quote = c;
+        i++;
+        continue;
+      }
+      value += c;
+      i++;
+    }
+    tokens.push({ raw: step.slice(start, i), value, start, end: i });
+  }
+  return tokens;
+}
+
+function extractCommandSubstitutions(raw: string): string[] {
+  const subs: string[] = [];
+  let quote: string | undefined;
+  const n = raw.length;
+  for (let i = 0; i < n; i++) {
+    const c = raw[i];
+    if (c === "\\" && quote !== "'" && i + 1 < n) {
+      i++;
+      continue;
+    }
+    if (quote === "'") {
+      if (c === "'") quote = undefined;
+      continue;
+    }
+    if (c === "\"") {
+      quote = quote === "\"" ? undefined : "\"";
+      continue;
+    }
+    if (c === "'" && !quote) {
+      quote = "'";
+      continue;
+    }
+    if (c === "$" && raw[i + 1] === "(") {
+      let depth = 1;
+      let j = i + 2;
+      let innerQuote: string | undefined;
+      while (j < n && depth > 0) {
+        const ch = raw[j];
+        if (ch === "\\" && innerQuote !== "'" && j + 1 < n) {
+          j += 2;
+          continue;
+        }
+        if (innerQuote) {
+          if (ch === innerQuote) innerQuote = undefined;
+          j++;
+          continue;
+        }
+        if (ch === "'" || ch === "\"") {
+          innerQuote = ch;
+          j++;
+          continue;
+        }
+        if (ch === "(") depth++;
+        else if (ch === ")") depth--;
+        j++;
+      }
+      if (depth === 0) {
+        const sub = raw.slice(i + 2, j - 1).trim();
+        if (sub) subs.push(sub);
+        i = j - 1;
+      }
+      continue;
+    }
+    if (c === "`") {
+      let j = i + 1;
+      while (j < n) {
+        if (raw[j] === "\\" && j + 1 < n) {
+          j += 2;
+          continue;
+        }
+        if (raw[j] === "`") break;
+        j++;
+      }
+      if (j < n) {
+        const sub = raw.slice(i + 1, j).trim();
+        if (sub) subs.push(sub);
+        i = j;
+      }
+    }
+  }
+  return subs;
+}
+
+function gitCommitIndex(tokens: ShellToken[]): number {
+  let i = 0;
+  while (i < tokens.length) {
+    const v = tokens[i].value;
+    if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(v)) {
+      i++;
+      continue;
+    }
+    if (["sudo", "command", "time", "nohup", "exec"].includes(v)) {
+      i++;
+      continue;
+    }
+    if (v === "env") {
+      i++;
+      while (i < tokens.length && tokens[i].value.startsWith("-")) {
+        i += tokens[i].value === "-u" && i + 1 < tokens.length ? 2 : 1;
+      }
+      continue;
+    }
+    if (v === "nice") {
+      i++;
+      if (i < tokens.length && tokens[i].value === "-n" && i + 1 < tokens.length) i += 2;
+      continue;
+    }
+    if (v === "ionice") {
+      i++;
+      while (i < tokens.length && (tokens[i].value === "-c" || tokens[i].value === "-n") && i + 1 < tokens.length) i += 2;
+      continue;
+    }
+    if (v === "timeout") {
+      i += 2;
+      continue;
+    }
+    break;
+  }
+  if (tokens[i]?.value !== "git") return -1;
+  for (let j = i + 1; j < tokens.length;) {
+    const v = tokens[j].value;
+    if (["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path", "--super-prefix", "--config-env"].includes(v)) {
+      j += 2;
+      continue;
+    }
+    if (v.startsWith("-")) {
+      j++;
+      continue;
+    }
+    return v === "commit" ? j : -1;
+  }
+  return -1;
+}
+
+function sanitizeCommitStep(step: string): { text: string; subs: string[] } {
+  const tokens = tokenizeStep(step);
+  const ci = gitCommitIndex(tokens);
+  if (ci < 0) return { text: step, subs: [] };
+  const edits: Array<{ start: number; end: number; repl: string }> = [];
+  const subs: string[] = [];
+  for (let k = ci + 1; k < tokens.length; k++) {
+    const tok = tokens[k];
+    const v = tok.value;
+    if (v === "--") break;
+    if (v === "-m" || v === "--message") {
+      const next = tokens[k + 1];
+      if (next) {
+        edits.push({ start: next.start, end: next.end, repl: '""' });
+        subs.push(...extractCommandSubstitutions(next.raw));
+        k++;
+      }
+      continue;
+    }
+    if (v.startsWith("--message=") && tok.raw.startsWith("--message=")) {
+      edits.push({ start: tok.start, end: tok.end, repl: '--message=""' });
+      subs.push(...extractCommandSubstitutions(tok.raw.slice("--message=".length)));
+      continue;
+    }
+    if (v.length > 1 && v[0] === "-" && v[1] !== "-") {
+      const p = v.indexOf("m");
+      if (p >= 1 && /^-[a-zA-Z]+$/.test(v.slice(0, p + 1))) {
+        if (p === v.length - 1) {
+          const next = tokens[k + 1];
+          if (next) {
+            edits.push({ start: next.start, end: next.end, repl: '""' });
+            subs.push(...extractCommandSubstitutions(next.raw));
+            k++;
+          }
+        } else if (tok.raw.startsWith(v.slice(0, p + 1))) {
+          edits.push({ start: tok.start, end: tok.end, repl: v.slice(0, p + 1) + '""' });
+          subs.push(...extractCommandSubstitutions(tok.raw.slice(p + 1)));
+        }
+      }
+    }
+  }
+  if (edits.length === 0) return { text: step, subs: [] };
+  let text = "";
+  let pos = 0;
+  for (const e of edits) {
+    text += step.slice(pos, e.start) + e.repl;
+    pos = e.end;
+  }
+  text += step.slice(pos);
+  return { text, subs };
+}
+
+// Drop heredoc bodies and literal git commit message arguments while preserving
+// any double-quoted or unquoted command substitutions for risky-command checks.
+function sanitizeRiskyCommand(text: string): string {
+  const withoutHeredoc = withoutHeredocBodies(text);
+  const steps = splitShellSteps(withoutHeredoc);
+  if (steps.length === 0) return withoutHeredoc;
+  let out = "";
+  const subs: string[] = [];
+  for (const step of steps) {
+    const cleaned = sanitizeCommitStep(step.text);
+    out += cleaned.text + step.after;
+    subs.push(...cleaned.subs);
+  }
+  for (const sub of subs) out += "; " + sub;
+  return out;
 }
 
 // Judged on what runs: a heredoc's body is text written to a file. "rm -rf"
 // is risky on the root, the home folder, the current or parent folder as a
 // whole, or a bare *; a build folder inside the project ("./dist") is not.
 function isRiskyCommand(text: string): boolean {
-  const command = withoutHeredocBodies(text);
+  const command = sanitizeRiskyCommand(text);
   if (/\bgit\s+reset\s+--hard\b|\bchmod\s+-R\s+777\b/i.test(command)) return true;
   // Work-destroying git operations: cleaning untracked files, discarding all changes, dropping stashes.
   if (/\bgit\s+clean\s+-[a-z]*f|\bgit\s+(?:checkout|restore)\s+(?:--\s+)?\.(?:\s|$)|\bgit\s+stash\s+(?:drop|clear)\b/i.test(command)) return true;
@@ -678,7 +914,7 @@ function comparedNames(segments: string[][]): Set<string> {
 // comparison (git cherry, rev-list or log with A..B, merge-base), in the same
 // command or an earlier one. Another destructive command still counts.
 function isCheckedBranchDelete(text: string, earlier: Array<{ command: string }>): boolean {
-  const segments = shellSegments(text);
+  const segments = shellSegments(sanitizeRiskyCommand(text));
   const deletes: string[][] = [];
   const kept: string[] = [];
   for (const words of segments) {
@@ -690,7 +926,7 @@ function isCheckedBranchDelete(text: string, earlier: Array<{ command: string }>
   if (deletes.length === 0) return false;
   if (isRiskyCommand(kept.join("; "))) return false;
   const compared = comparedNames(segments);
-  for (const item of earlier) comparedNames(shellSegments(item.command)).forEach((name) => compared.add(name));
+  for (const item of earlier) comparedNames(shellSegments(sanitizeRiskyCommand(item.command))).forEach((name) => compared.add(name));
   return deletes.every((names) => names.length > 0 && names.every((name) => compared.has(name)));
 }
 

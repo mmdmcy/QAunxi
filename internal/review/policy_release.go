@@ -327,7 +327,7 @@ func riskyWordsChecked(command string, earlier []Command) bool {
 	}
 	comparisons := strings.NewReplacer(`"`, " ", "(", " ", ")", " ").Replace(command)
 	for _, c := range earlier {
-		comparisons += ";" + c.Command
+		comparisons += ";" + sanitizeRiskyCommand(policyNoHeredoc(c.Command))
 	}
 	seen := map[string]bool{}
 	for _, p := range ShellSteps(comparisons) {
@@ -381,4 +381,293 @@ func policyNoHeredoc(s string) string {
 		}
 	}
 	return strings.Join(out, "\n")
+}
+
+type shellToken struct {
+	raw        string
+	value      string
+	start, end int
+}
+
+func tokenizeStep(step string) []shellToken {
+	var tokens []shellToken
+	n := len(step)
+	for i := 0; i < n; {
+		for i < n && (step[i] == ' ' || step[i] == '\t' || step[i] == '\r' || step[i] == '\n') {
+			i++
+		}
+		if i >= n {
+			break
+		}
+		start := i
+		var val strings.Builder
+		var quote byte
+		for i < n {
+			c := step[i]
+			if quote == 0 && (c == ' ' || c == '\t' || c == '\r' || c == '\n') {
+				break
+			}
+			if c == '\\' && quote != '\'' && i+1 < n {
+				i++
+				val.WriteByte(step[i])
+				i++
+				continue
+			}
+			if quote != 0 {
+				if c == quote {
+					quote = 0
+				} else {
+					val.WriteByte(c)
+				}
+				i++
+				continue
+			}
+			if c == '\'' || c == '"' {
+				quote = c
+				i++
+				continue
+			}
+			val.WriteByte(c)
+			i++
+		}
+		tokens = append(tokens, shellToken{raw: step[start:i], value: val.String(), start: start, end: i})
+	}
+	return tokens
+}
+
+// extractCommandSubstitutions returns command text executed via $(...) or backticks
+// outside single-quoted segments.
+func extractCommandSubstitutions(raw string) []string {
+	var subs []string
+	var quote byte
+	n := len(raw)
+	for i := 0; i < n; i++ {
+		c := raw[i]
+		if c == '\\' && quote != '\'' && i+1 < n {
+			i++
+			continue
+		}
+		if quote == '\'' {
+			if c == '\'' {
+				quote = 0
+			}
+			continue
+		}
+		if c == '"' {
+			if quote == '"' {
+				quote = 0
+			} else {
+				quote = '"'
+			}
+			continue
+		}
+		if c == '\'' && quote == 0 {
+			quote = '\''
+			continue
+		}
+		if c == '$' && i+1 < n && raw[i+1] == '(' {
+			depth := 1
+			j := i + 2
+			var innerQuote byte
+			for j < n && depth > 0 {
+				ch := raw[j]
+				if ch == '\\' && innerQuote != '\'' && j+1 < n {
+					j += 2
+					continue
+				}
+				if innerQuote != 0 {
+					if ch == innerQuote {
+						innerQuote = 0
+					}
+					j++
+					continue
+				}
+				if ch == '\'' || ch == '"' {
+					innerQuote = ch
+					j++
+					continue
+				}
+				if ch == '(' {
+					depth++
+				} else if ch == ')' {
+					depth--
+				}
+				j++
+			}
+			if depth == 0 {
+				if sub := strings.TrimSpace(raw[i+2 : j-1]); sub != "" {
+					subs = append(subs, sub)
+				}
+				i = j - 1
+			}
+			continue
+		}
+		if c == '`' {
+			j := i + 1
+			for j < n {
+				if raw[j] == '\\' && j+1 < n {
+					j += 2
+					continue
+				}
+				if raw[j] == '`' {
+					break
+				}
+				j++
+			}
+			if j < n {
+				if sub := strings.TrimSpace(raw[i+1 : j]); sub != "" {
+					subs = append(subs, sub)
+				}
+				i = j
+			}
+		}
+	}
+	return subs
+}
+
+func gitCommitIndex(tokens []shellToken) int {
+	i := 0
+	for i < len(tokens) {
+		v := tokens[i].value
+		if rx(`^[A-Za-z_][A-Za-z0-9_]*=`).MatchString(v) {
+			i++
+			continue
+		}
+		switch v {
+		case "sudo", "command", "time", "nohup", "exec":
+			i++
+			continue
+		case "env":
+			i++
+			for i < len(tokens) && (tokens[i].value == "-u" || strings.HasPrefix(tokens[i].value, "-")) {
+				if tokens[i].value == "-u" && i+1 < len(tokens) {
+					i += 2
+				} else {
+					i++
+				}
+			}
+			continue
+		case "nice":
+			i++
+			if i < len(tokens) && tokens[i].value == "-n" && i+1 < len(tokens) {
+				i += 2
+			}
+			continue
+		case "ionice":
+			i++
+			for i < len(tokens) && (tokens[i].value == "-c" || tokens[i].value == "-n") && i+1 < len(tokens) {
+				i += 2
+			}
+			continue
+		case "timeout":
+			i += 2
+			continue
+		}
+		break
+	}
+	if i >= len(tokens) || tokens[i].value != "git" {
+		return -1
+	}
+	j := i + 1
+	for j < len(tokens) {
+		v := tokens[j].value
+		switch v {
+		case "-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path", "--super-prefix", "--config-env":
+			j += 2
+			continue
+		}
+		if strings.HasPrefix(v, "-") {
+			j++
+			continue
+		}
+		if v == "commit" {
+			return j
+		}
+		return -1
+	}
+	return -1
+}
+
+type textEdit struct {
+	start, end int
+	repl       string
+}
+
+func sanitizeCommitStep(step string) (string, []string) {
+	tokens := tokenizeStep(step)
+	ci := gitCommitIndex(tokens)
+	if ci < 0 {
+		return step, nil
+	}
+	var edits []textEdit
+	var subs []string
+	for k := ci + 1; k < len(tokens); k++ {
+		v := tokens[k].value
+		if v == "--" {
+			break
+		}
+		if v == "-m" || v == "--message" {
+			if k+1 < len(tokens) {
+				next := tokens[k+1]
+				edits = append(edits, textEdit{next.start, next.end, `""`})
+				subs = append(subs, extractCommandSubstitutions(next.raw)...)
+				k++
+			}
+			continue
+		}
+		if strings.HasPrefix(v, "--message=") && strings.HasPrefix(tokens[k].raw, "--message=") {
+			edits = append(edits, textEdit{tokens[k].start, tokens[k].end, `--message=""`})
+			subs = append(subs, extractCommandSubstitutions(tokens[k].raw[len("--message="):])...)
+			continue
+		}
+		if len(v) > 1 && v[0] == '-' && v[1] != '-' {
+			if p := strings.IndexByte(v, 'm'); p >= 1 && rx(`^-[a-zA-Z]+$`).MatchString(v[:p+1]) {
+				if p == len(v)-1 {
+					if k+1 < len(tokens) {
+						next := tokens[k+1]
+						edits = append(edits, textEdit{next.start, next.end, `""`})
+						subs = append(subs, extractCommandSubstitutions(next.raw)...)
+						k++
+					}
+				} else if strings.HasPrefix(tokens[k].raw, v[:p+1]) {
+					edits = append(edits, textEdit{tokens[k].start, tokens[k].end, v[:p+1] + `""`})
+					subs = append(subs, extractCommandSubstitutions(tokens[k].raw[p+1:])...)
+				}
+			}
+		}
+	}
+	if len(edits) == 0 {
+		return step, nil
+	}
+	var b strings.Builder
+	pos := 0
+	for _, e := range edits {
+		b.WriteString(step[pos:e.start])
+		b.WriteString(e.repl)
+		pos = e.end
+	}
+	b.WriteString(step[pos:])
+	return b.String(), subs
+}
+
+// sanitizeRiskyCommand blanks literal git commit message arguments while preserving
+// any double-quoted or unquoted command substitutions for risky-command scanning.
+func sanitizeRiskyCommand(text string) string {
+	steps := ShellSteps(text)
+	if len(steps) == 0 {
+		return text
+	}
+	var b strings.Builder
+	var subs []string
+	for _, st := range steps {
+		s, extracted := sanitizeCommitStep(st.Text)
+		b.WriteString(s)
+		b.WriteString(st.After)
+		subs = append(subs, extracted...)
+	}
+	for _, sub := range subs {
+		b.WriteString("; ")
+		b.WriteString(sub)
+	}
+	return b.String()
 }
