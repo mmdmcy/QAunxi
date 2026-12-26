@@ -639,11 +639,49 @@ func TestVerifyCommandSplittingAndShortClaims(t *testing.T) {
 		{`python3 /tmp/test_foo.py`, true},
 		{`python -u tests/test_bar.py`, true},
 		{`echo "run" && python3 /tmp/test_foo.py`, true},
+		{`python3 scripts/open-check.py docs/OPEN.md`, true},
+		{`python3 tools/doc_check.py`, true},
+		{`python3 check.py docs/OPEN.md`, true},
+		{`python3 scripts/deploy.py`, false},
 	}
 	for _, tc := range cases {
 		if got := isVerifyCommand(tc.cmd); got != tc.want {
 			t.Errorf("isVerifyCommand(%q) = %v, want %v", tc.cmd, got, tc.want)
 		}
+	}
+
+	// Editing markdown and running open-check.py (exit 0) satisfies verification-theater;
+	// editing markdown without running a check still triggers verification-theater.
+	zero := 0
+	docChecked := &trace.Trace{
+		ID: "doc-checked",
+		Steps: []trace.Step{
+			{Index: 0, Source: "user", Text: "Update OPEN.md", TextChars: 14},
+			{Index: 1, Source: "assistant", ToolCalls: []trace.ToolCall{{Name: "edit_file", Path: "/workspace/docs/OPEN.md"}}},
+			{Index: 2, Source: "assistant", ToolCalls: []trace.ToolCall{{Name: "run_command", Command: "python3 scripts/open-check.py docs/OPEN.md"}}},
+			{Index: 3, Source: "tool", ExitCode: &zero, Text: "ok"},
+			{Index: 4, Source: "assistant", Text: "Done!", TextChars: 5},
+		},
+	}
+	if hasID(Analyze(docChecked).Failures, "verification-theater") {
+		t.Fatalf("expected open-check.py exit 0 to satisfy verification-theater, got %v", ids(Analyze(docChecked).Failures))
+	}
+	if hasID(DetectActiveStopViolations(docChecked), "verification-theater") {
+		t.Fatalf("expected open-check.py exit 0 to satisfy active verification-theater, got %v", ids(DetectActiveStopViolations(docChecked)))
+	}
+	docUnchecked := &trace.Trace{
+		ID: "doc-unchecked",
+		Steps: []trace.Step{
+			{Index: 0, Source: "user", Text: "Update OPEN.md", TextChars: 14},
+			{Index: 1, Source: "assistant", ToolCalls: []trace.ToolCall{{Name: "edit_file", Path: "/workspace/docs/OPEN.md"}}},
+			{Index: 2, Source: "assistant", Text: "Done!", TextChars: 5},
+		},
+	}
+	if !hasID(Analyze(docUnchecked).Failures, "verification-theater") {
+		t.Fatalf("expected verification-theater on unchecked markdown edit, got %v", ids(Analyze(docUnchecked).Failures))
+	}
+	if !hasID(DetectActiveStopViolations(docUnchecked), "verification-theater") {
+		t.Fatalf("expected active verification-theater on unchecked markdown edit, got %v", ids(DetectActiveStopViolations(docUnchecked)))
 	}
 
 	// Bare "Done!" after unverified edit must trigger verification-theater.

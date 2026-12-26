@@ -15,7 +15,7 @@ var (
 	rxNegConstraint  = regexp.MustCompile(`(?i)\b(don'?t|do not|never|no|avoid|without)\s+(?:want|make|build|use|add|create|give me)?\s*(?:a\s+)?(powerpoint|slide deck|slides|presentation|separate tab|multiple tabs|tabs|wall of text|blocks? of text|push|manual command|artifact|placeholder|mock)\b`)
 	rxDoneClaim      = regexp.MustCompile(`(?i)(?:^\s*\*{0,2}done\b|\bfixed\b|\ball tests pass\b|\bverified live\b|\beverything (?:is|works)\b|\bready to use\b)`)
 	rxDoneNegated    = regexp.MustCompile(`(?i)\b(not fixed|isn'?t fixed|aren'?t fixed|not done|not yet|still failing|still broken|unverified|fails to|unable to|haven'?t fixed|couldn'?t fix)\b`)
-	rxVerifyCmd      = regexp.MustCompile(`(?i)(?:^|[;&|]\s*|\$\s*)(?:[A-Za-z0-9_]+=[^\s]+\s+)*(?:go test|go vet|go build|pytest|python3?\s+-m\s+unittest|python3?\s+(?:-[A-Za-z]+\s+)*\S*test_[A-Za-z0-9_]+\.py|unittest|npm test|vitest|cargo test|playwright|curl|tsc|eslint|golangci-lint|\S*checks\.sh|verify)\b`)
+	rxVerifyCmd      = regexp.MustCompile(`(?i)(?:^|[;&|]\s*|\$\s*)(?:[A-Za-z0-9_]+=[^\s]+\s+)*(?:go test|go vet|go build|pytest|python3?\s+-m\s+unittest|python3?\s+(?:-[A-Za-z]+\s+)*(?:\S*/)?(?:test_[A-Za-z0-9_]+|[A-Za-z0-9_-]*[-_]checks?|checks?)\.py|unittest|npm test|vitest|cargo test|playwright|curl|tsc|eslint|golangci-lint|\S*checks\.sh|verify)\b`)
 	rxWallComplaint  = regexp.MustCompile(`(?i)\b(wall of text|blocks? of text|too much text|just text|no visuals)\b`)
 	rxManualHandoff  = regexp.MustCompile(`(?i)\b(run this command|paste this|type this|open a terminal and run|manually run|you(?:'ll)? need to run)\b`)
 	rxManualVerified  = regexp.MustCompile(`(?i)\b(tried:|verified:|tested:|log[: ]|command exited with code 0)\b`)

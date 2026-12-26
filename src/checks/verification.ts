@@ -160,7 +160,8 @@ function runner(step: string): VerificationKind | undefined {
   if (/^(?:eslint|ruff|prettier --check|golangci-lint|cargo clippy|go vet|shellcheck)\b/.test(text)) return "lint";
   if (/^(?:tsc|mypy|pyright|cargo check)\b/.test(text)) return "typecheck";
   if (/^(?:cargo audit|pip-audit|yarn audit)\b/.test(text)) return "security";
-  if (/^(?:qaunxi (?:run|review)|(?:node|tsx) [^\s]*(?:dist\/cli\.js|src\/cli\.ts) run)\b/.test(text)) return "generic";
+  if (/^(?:qaunxi (?:run|review)|(?:node|tsx) [^\s]*(?:dist\/cli\.js|src\/cli\.ts) run)\b/.test(text) ||
+      /^python3?\s+(?:-[ib]+\s+)*(?:[\w./-]+\/)?(?:[\w-]*[-_]checks?|checks?)\.py\b/.test(text)) return "generic";
 }
 
 // A named project can be reviewed from a different launch directory. Only

@@ -51,7 +51,7 @@ func runner(s string) string {
 		}
 		return ""
 	}
-	for _, p := range []struct{ r, k string }{{`^(?:vitest|jest|playwright test|pytest|cargo test|go test|rspec|phpunit|ctest|node --test|make (?:test|check))\b|^python3?\s+(?:-[ib]+\s+)*(?:(?:[\w./-]+/)?test_[\w-]+\.py|-m\s+(?:unittest|pytest))\b|^(?:(?:bash|sh)\s+)?[\w./-]*(?:checks?|tests?)\.sh\b`, "test"}, {`^(?:go build|cargo build|make build)\b`, "build"}, {`^(?:eslint|ruff|prettier --check|golangci-lint|cargo clippy|go vet|shellcheck)\b`, "lint"}, {`^(?:tsc|mypy|pyright|cargo check)\b`, "typecheck"}, {`^(?:cargo audit|pip-audit|yarn audit)\b`, "security"}, {`^(?:qaunxi (?:run|review)|(?:node|tsx) [^\s]*(?:dist/cli\.js|src/cli\.ts) run)\b`, "generic"}} {
+	for _, p := range []struct{ r, k string }{{`^(?:vitest|jest|playwright test|pytest|cargo test|go test|rspec|phpunit|ctest|node --test|make (?:test|check))\b|^python3?\s+(?:-[ib]+\s+)*(?:(?:[\w./-]+/)?test_[\w-]+\.py|-m\s+(?:unittest|pytest))\b|^(?:(?:bash|sh)\s+)?[\w./-]*(?:checks?|tests?)\.sh\b`, "test"}, {`^(?:go build|cargo build|make build)\b`, "build"}, {`^(?:eslint|ruff|prettier --check|golangci-lint|cargo clippy|go vet|shellcheck)\b`, "lint"}, {`^(?:tsc|mypy|pyright|cargo check)\b`, "typecheck"}, {`^(?:cargo audit|pip-audit|yarn audit)\b`, "security"}, {`^(?:qaunxi (?:run|review)|(?:node|tsx) [^\s]*(?:dist/cli\.js|src/cli\.ts) run)\b|^python3?\s+(?:-[ib]+\s+)*(?:[\w./-]+/)?(?:[\w-]*[-_]checks?|checks?)\.py\b`, "generic"}} {
 		if rx(p.r).MatchString(s) {
 			return p.k
 		}

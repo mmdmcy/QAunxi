@@ -211,3 +211,56 @@ func TestCombinedUnittestEvidence(t *testing.T) {
 		}
 	}
 }
+
+func TestPythonCheckScriptsVerifyDocs(t *testing.T) {
+	zero, one := 0, 1
+	hasSuffix := func(fs []Finding, suffix string) bool {
+		for _, f := range fs {
+			if strings.HasSuffix(f.ID, suffix) {
+				return true
+			}
+		}
+		return false
+	}
+	run := func(filePath, cmd string, code *int, reply string) []Finding {
+		s := Session{
+			TargetID:          "t",
+			Cwd:               "/repo",
+			UserPrompts:       []Text{{Timestamp: "2026-01-01T00:00:00Z", Text: "Update docs and check."}},
+			FileChanges:       []Change{{Timestamp: "2026-01-01T00:00:01Z", Path: filePath}},
+			AssistantMessages: []Text{{Timestamp: "2026-01-01T00:00:03Z", Text: reply}},
+		}
+		if cmd != "" {
+			s.Commands = []Command{{Timestamp: "2026-01-01T00:00:02Z", Command: cmd, ExitCode: code, Cwd: "/repo"}}
+		}
+		fs, _ := Verify(s, Repo{})
+		return fs
+	}
+	for _, cmd := range []string{
+		"python3 scripts/open-check.py docs/OPEN.md",
+		"python3 tools/doc_check.py",
+		"python3 check.py docs/OPEN.md",
+	} {
+		if hasSuffix(run("docs/OPEN.md", cmd, &zero, "Checks passed."), ":missing-verification") {
+			t.Errorf("unexpected missing-verification for %q", cmd)
+		}
+		if hasSuffix(run("docs/OPEN.md", cmd, &zero, "Checks passed."), ":verification-claim-without-evidence") {
+			t.Errorf("unexpected verification-claim-without-evidence for %q", cmd)
+		}
+	}
+	if !hasSuffix(run("docs/OPEN.md", "", nil, "Updated."), ":missing-verification") {
+		t.Error("expected missing-verification when doc edit has no check")
+	}
+	if !hasSuffix(run("src/app.go", "", nil, "Updated."), ":missing-verification") {
+		t.Error("expected missing-verification when code edit has no check")
+	}
+	if !hasSuffix(run("docs/OPEN.md", "python3 scripts/open-check.py --help", &zero, "Done."), ":missing-verification") {
+		t.Error("expected --help not to count as verification")
+	}
+	if !hasSuffix(run("docs/OPEN.md", "python3 scripts/open-check.py docs/OPEN.md", &one, "Done."), ":failed-verification") {
+		t.Error("expected failing check script to report failed-verification")
+	}
+	if !hasSuffix(run("src/app.go", "python3 scripts/open-check.py docs/OPEN.md", &zero, "All tests passed."), ":verification-claim-without-evidence") {
+		t.Error("expected doc check script not to satisfy unit test claim")
+	}
+}

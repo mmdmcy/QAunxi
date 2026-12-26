@@ -70,3 +70,30 @@ it("credits a quoted Go runner in a checked pipeline only", () => {
   expect(missing("set -o pipefail; " + check + " || true")).toBe(true);
   expect(missing("set -o pipefail; echo go test | tail")).toBe(true);
 });
+
+it("counts python validation check scripts as generic verification after doc edits", () => {
+  const at = (n: number) => new Date(1000 * n).toISOString();
+  const hasFinding = (filePath: string, command: string | undefined, suffix: string, text = "Updated and checked.", exitCode = 0) =>
+    evaluateCodexSessionEvidence({
+      targetId: "s", codexHome: ".", cwd: "/repo", sourceFound: true, plans: [], toolCalls: [],
+      userPrompts: [{ text: "Update docs and validate.", timestamp: at(0) }],
+      hookPrompts: [], activeStandards: [], truncated: false, durationMs: 0,
+      fileChanges: [{ path: filePath, timestamp: at(1) }],
+      commands: command ? [{ command, timestamp: at(2), exitCode, cwd: "/repo" }] : [],
+      assistantMessages: [{ text, timestamp: at(3) }]
+    }, undefined).some((item) => item.id.endsWith(suffix));
+
+  for (const cmd of [
+    "python3 scripts/open-check.py docs/OPEN.md",
+    "python3 tools/doc_check.py",
+    "python3 check.py docs/OPEN.md"
+  ]) {
+    expect(hasFinding("docs/OPEN.md", cmd, ":missing-verification")).toBe(false);
+    expect(hasFinding("docs/OPEN.md", cmd, ":verification-claim-without-evidence", "Checks passed.")).toBe(false);
+  }
+  expect(hasFinding("docs/OPEN.md", undefined, ":missing-verification")).toBe(true);
+  expect(hasFinding("src/app.ts", undefined, ":missing-verification")).toBe(true);
+  expect(hasFinding("docs/OPEN.md", "python3 scripts/open-check.py --help", ":missing-verification")).toBe(true);
+  expect(hasFinding("docs/OPEN.md", "python3 scripts/open-check.py docs/OPEN.md", ":failed-verification", "Done.", 1)).toBe(true);
+  expect(hasFinding("src/app.ts", "python3 scripts/open-check.py docs/OPEN.md", ":verification-claim-without-evidence", "All tests passed.")).toBe(true);
+});
