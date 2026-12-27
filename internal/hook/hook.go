@@ -211,7 +211,18 @@ func isInstructionRead(in AntigravityInput) bool {
 	if base == "skill.md" || base == "agents.md" || base == "gemini.md" || base == "claude.md" {
 		return true
 	}
-	return strings.HasSuffix(norm, ".md") && (strings.Contains(norm, "/skills/") || strings.Contains(norm, "/rules/"))
+	if strings.HasSuffix(norm, ".md") && (strings.Contains(norm, "/skills/") || strings.Contains(norm, "/rules/") || strings.Contains(norm, "/agents/")) {
+		return true
+	}
+	if extra := os.Getenv("QAUNXI_TRIM_EXEMPT"); extra != "" {
+		for _, tok := range strings.Split(extra, ",") {
+			tok = strings.ToLower(strings.TrimSpace(tok))
+			if tok != "" && (base == tok || strings.Contains(norm, tok)) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func handleAGYPostToolUse(in AntigravityInput, stateDir string) ([]byte, error) {

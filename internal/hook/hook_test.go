@@ -692,6 +692,37 @@ func TestHandleAntigravityPostToolUseTrim(t *testing.T) {
 		t.Fatalf("expected skill read untouched, got %s (err=%v)", outSkill, err)
 	}
 
+	// Agent profile reads under /agents/ are never trimmed.
+	agentRead := in
+	agentRead.ToolCall = &struct {
+		ID   string         `json:"id"`
+		Name string         `json:"name"`
+		Args map[string]any `json:"args"`
+	}{
+		Name: "read_file",
+		Args: map[string]any{"Path": "/workspace/notes/agents/profile.md"},
+	}
+	outAgent, err := HandleAntigravity(mustJSONReader(t, agentRead), "", stateDir)
+	if err != nil || string(outAgent) != "{}" {
+		t.Fatalf("expected /agents/*.md read untouched, got %s (err=%v)", outAgent, err)
+	}
+
+	// Reads matching QAUNXI_TRIM_EXEMPT are never trimmed.
+	t.Setenv("QAUNXI_TRIM_EXEMPT", "profile.md, ,handbook.md")
+	exemptRead := in
+	exemptRead.ToolCall = &struct {
+		ID   string         `json:"id"`
+		Name string         `json:"name"`
+		Args map[string]any `json:"args"`
+	}{
+		Name: "read_file",
+		Args: map[string]any{"Path": "/workspace/docs/HANDBOOK.MD"},
+	}
+	outExempt, err := HandleAntigravity(mustJSONReader(t, exemptRead), "", stateDir)
+	if err != nil || string(outExempt) != "{}" {
+		t.Fatalf("expected QAUNXI_TRIM_EXEMPT read untouched, got %s (err=%v)", outExempt, err)
+	}
+
 	// Non-instruction large file read is still trimmed.
 	logRead := in
 	logRead.ToolCall = &struct {
@@ -700,7 +731,7 @@ func TestHandleAntigravityPostToolUseTrim(t *testing.T) {
 		Args map[string]any `json:"args"`
 	}{
 		Name: "read_file",
-		Args: map[string]any{"Path": "/workspace/logs/build.log"},
+		Args: map[string]any{"Path": "/workspace/src/big.log"},
 	}
 	outLog, err := HandleAntigravity(mustJSONReader(t, logRead), "", stateDir)
 	if err != nil || !strings.Contains(string(outLog), "overwriteResult") {
