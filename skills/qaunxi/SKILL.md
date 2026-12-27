@@ -1,6 +1,6 @@
 ---
 name: qaunxi
-description: Outside QA, trace debugging, playbook regression testing, and hooks for AI coding agents (Antigravity/Gemini, Codex, Claude Code) and AI-built software - covering running web apps, documents and PDFs, repository changes, and agent transcripts with evidence-backed reports and screenshots. Use after a meaningful UI or web change, before telling the user something is done, live, sent or ready, when an agent run went wrong, looped, bloated past 180k tokens, or when comparing models/effort levels and preventing repeat failures.
+description: Outside QA, trace debugging, playbook regression testing, and hooks for AI coding agents (Antigravity/Gemini, Codex, Claude Code) and AI-built software - covering running web apps, documents and PDFs, repository changes, and agent transcripts with evidence-backed reports and screenshots. Use after a meaningful UI or web change, before telling the user something is done, live, sent or ready, when an agent run went wrong, looped, bloated past 160k–200k tokens (400k near-compaction), or when comparing models/effort levels and preventing repeat failures.
 ---
 
 # QAunxi
@@ -20,6 +20,11 @@ then run it again.
   pasted messages and anything about private life.
 
 ## Run a review
+
+`qaunxi review` checks running web apps, documents, repository changes, and
+Claude Code or Codex transcripts.
+For Antigravity/Gemini, Codex, Claude Code, and generic JSONL transcripts, use
+`qaunxi trace` (`health`, `verify`, `analyze`, `compare`).
 
 | What | Command |
 |---|---|
@@ -89,9 +94,11 @@ of these was skipped. Fix it and run the review again.
 
 ## Trace debugging, playbook & hooks
 
-Use `qaunxi trace` to inspect real session transcripts (Antigravity/Gemini,
-Codex, Claude Code, generic JSONL) with deterministic failure and keeper
-detectors instead of guessing why an agent underperformed:
+`qaunxi trace` (`health`, `verify`, `analyze`, `compare`, and
+`scan`/`diff`/`pin`/`ui`) inspects real session transcripts across
+Antigravity/Gemini, Codex, Claude Code, and generic JSONL with deterministic
+failure and keeper detectors (whereas `qaunxi review` covers web apps,
+documents, repos, and Claude Code/Codex transcripts):
 
 ```sh
 qaunxi trace scan --provider all --limit 20
@@ -100,7 +107,7 @@ qaunxi trace analyze <session-id> --format html --out /tmp/audit.html --redact-p
 qaunxi trace compare --provider antigravity
 qaunxi trace diff <bad-session> <improved-session>
 qaunxi trace pin --id no-zero-thinking --kind failure --detector zero-thinking-complex-turn \
-  --title "No zero-thinking on complex turns" --fix "Use Orchestrator or High/xhigh effort"
+  --title "No zero-thinking on complex turns" --fix "Use single-model High/xhigh effort (or bounded Orchestrator <150k)"
 qaunxi trace pin --id stay-under-200k --kind failure --rule "max_context_tokens<=200000" \
   --title "Stay under 200k tokens"
 qaunxi trace pin --id keep-focused --kind keeper --detector focused-session-hygiene \
@@ -112,9 +119,9 @@ qaunxi trace ui --addr 127.0.0.1:8787
 
 Wire `qaunxi hook antigravity` for `SessionStart` (subtle user-only notice on
 `-low`/`-medium` default models), `PreInvocation` (non-blocking user-only
-`metadata.user_markdown` notices at turn start for `>=15m` idle `>=200k`
-resumes, `>=400k` near-compaction, and `160k–399k` context thresholds; never
-blocks or sends context/token text to the model), `PostToolUse` (auto-trims
+`metadata.user_markdown` notices at turn start starting at `160k`, with
+`180k–200k` advisory and `>=15m` idle `>=200k` resume notices plus `>=400k`
+near-compaction; never blocks or sends context/token text to the model), `PostToolUse` (auto-trims
 `>16 KB` parent tool outputs while saving the full file to scratch, skipping
 `SKILL.md`/`AGENTS.md`/`GEMINI.md`/`CLAUDE.md` and `/skills/*.md`/`/rules/*.md`),
 and `Stop` (active-turn gate with per-step marker re-arming on
@@ -133,9 +140,10 @@ binary stores `playbook.json` and `hook-state/` under `$QAUNXI_STATE_DIR`
 - Prefer a single High/xhigh model across multi-turn sessions to preserve
   prefix-cache reuse; use Orchestrator only for bounded one-shot tasks under
   150k tokens.
-- Treat 180k–200k context and idle-resume warnings as user-only notices
-  (not hard blockers or automatic wrap-up commands); isolate large reads in
-  subagents when sessions grow.
+- Treat `160k` start, `180k–200k` advisory, `>=15m` idle `>=200k` resume, and
+  `400k` near-compaction warnings as user-only notices (not hard blockers or
+  automatic wrap-up commands); isolate large reads in subagents when sessions
+  grow.
 - Always run a passing (`exit 0`) verification command after the final file
   edit before claiming done.
 - Phrase constraints positively (what to build) rather than repeating negated
