@@ -129,10 +129,12 @@ cost (`EST_USD`), flag repeated model-switch/idle cold prefills
 binary stores `playbook.json` and `hook-state/` under `$QAUNXI_STATE_DIR`
 (default `~/.qaunxi`). Key rules learned from traces:
 
-- Prefer Orchestrator (High planner + High executor) or explicit High/xhigh
-  effort over `medium` defaults for multi-step work.
-- Wrap up and start a fresh session before 180k–200k tokens to avoid context
-  rot and compaction amnesia.
+- Prefer a single High/xhigh model across multi-turn sessions to preserve
+  prefix-cache reuse; use Orchestrator only for bounded one-shot tasks under
+  150k tokens.
+- Treat 180k–200k context and idle-resume warnings as user-only notices
+  (not hard blockers or automatic wrap-up commands); isolate large reads in
+  subagents when sessions grow.
 - Always run a passing (`exit 0`) verification command after the final file
   edit before claiming done.
 - Phrase constraints positively (what to build) rather than repeating negated
