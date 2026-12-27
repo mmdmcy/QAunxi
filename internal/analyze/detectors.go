@@ -871,22 +871,64 @@ func detectUnbackedHandoff(tr *trace.Trace) (int, string, bool) {
 	return -1, "", false
 }
 
-func isDocPath(p string) bool {
-	low := strings.ToLower(strings.ReplaceAll(p, `\`, "/"))
+func normalizeSlashLower(p string) string {
+	return strings.ToLower(strings.ReplaceAll(p, `\`, "/"))
+}
+
+func pathBase(low string) string {
+	if i := strings.LastIndex(low, "/"); i >= 0 {
+		return low[i+1:]
+	}
+	return low
+}
+
+func isSkillPath(p string) bool {
+	low := normalizeSlashLower(p)
 	if low == "" {
 		return false
 	}
+	return strings.Contains(low, "/skills/") || strings.HasPrefix(low, "skills/") || pathBase(low) == "skill.md"
+}
+
+func isDocExt(low string) bool {
 	for _, ext := range []string{".md", ".mdx", ".txt", ".rst"} {
 		if strings.HasSuffix(low, ext) {
 			return true
 		}
 	}
-	for _, part := range []string{"/docs/", "readme", "changelog", "license", "skill.md", "open.md"} {
+	return false
+}
+
+func isDocPath(p string) bool {
+	low := normalizeSlashLower(p)
+	if low == "" || isSkillPath(low) {
+		return false
+	}
+	for _, part := range []string{"/docs/", "readme", "changelog", "license", "open.md", "notes.md", "/decisions/"} {
 		if strings.Contains(low, part) {
 			return true
 		}
 	}
-	return false
+	return strings.HasPrefix(low, "docs/") || strings.HasPrefix(low, "decisions/")
+}
+
+func isDocWritePath(p string) bool {
+	low := normalizeSlashLower(p)
+	if low == "" {
+		return false
+	}
+	return isDocPath(low) || isDocExt(low) || pathBase(low) == "agents.md"
+}
+
+func isDocReadTouch(readPath, lastCodePath string) bool {
+	low := normalizeSlashLower(readPath)
+	if low == "" {
+		return false
+	}
+	if isDocPath(low) {
+		return true
+	}
+	return isSkillPath(low) && isDocExt(low) && lastCodePath != "" && isSkillPath(lastCodePath)
 }
 
 func isTestPath(p string) bool {
@@ -933,13 +975,13 @@ func detectUndocumentedBehaviorChange(tr *trace.Trace) (int, string, bool) {
 		}
 		for _, tc := range st.ToolCalls {
 			if isEditTool(tc.Name) && tc.Path != "" {
-				if isDocPath(tc.Path) {
+				if isDocWritePath(tc.Path) {
 					lastDocTouch = st.Index
 				} else if !isTestPath(tc.Path) && !isScratchOrTempPath(tc.Path) {
 					lastCodeEdit = st.Index
 					lastCodePath = tc.Path
 				}
-			} else if isReadTool(tc.Name) && isDocPath(tc.Path) {
+			} else if isReadTool(tc.Name) && isDocReadTouch(tc.Path, lastCodePath) {
 				lastDocTouch = st.Index
 			} else if isShellTool(tc.Name) {
 				cmdLow := strings.ToLower(tc.Command)
@@ -1052,14 +1094,14 @@ func DetectActiveStopViolations(tr *trace.Trace) []Finding {
 		}
 		for _, tc := range st.ToolCalls {
 			if isEditTool(tc.Name) && tc.Path != "" {
-				if isDocPath(tc.Path) {
+				if isDocWritePath(tc.Path) {
 					lastDocTouch = st.Index
 				} else if !isTestPath(tc.Path) && !isScratchOrTempPath(tc.Path) {
 					lastCodeEdit = st.Index
 					lastCodePath = tc.Path
 					lastDocClaim = -1
 				}
-			} else if isReadTool(tc.Name) && isDocPath(tc.Path) {
+			} else if isReadTool(tc.Name) && isDocReadTouch(tc.Path, lastCodePath) {
 				lastDocTouch = st.Index
 			} else if isShellTool(tc.Name) {
 				cmdLow := strings.ToLower(tc.Command)

@@ -423,6 +423,70 @@ func TestUndocumentedBehaviorChangeDetector(t *testing.T) {
 	if fs := DetectActiveStopViolations(realSrc); !hasID(fs, "undocumented-behavior-change") {
 		t.Fatalf("expected active undocumented-behavior-change for src/app.go, got %v", ids(fs))
 	}
+
+	// Failing case 3: read-only SKILL.md read after code edit must NOT silence doc check.
+	skillReadAfterCode := &trace.Trace{ID: "undoc-skill-read", Steps: []trace.Step{
+		{Index: 0, Source: "user", Text: "Update app"},
+		{Index: 1, Source: "assistant", Model: "demo-high", ThinkingChars: 100,
+			ToolCalls: []trace.ToolCall{{Name: "edit_file", Path: "src/app.go"}}},
+		{Index: 2, Source: "assistant", Model: "demo-high", ThinkingChars: 100,
+			ToolCalls: []trace.ToolCall{{Name: "read_file", Path: "/home/user/.gemini/config/skills/qaunxi/SKILL.md"}}},
+		{Index: 3, Source: "assistant", Model: "demo-high", ThinkingChars: 100,
+			ToolCalls: []trace.ToolCall{{Name: "run_command", Command: "go test ./..."}}},
+		{Index: 4, Source: "tool", ExitCode: intp(0), Text: "ok"},
+		{Index: 5, Source: "assistant", Model: "demo-high", ThinkingChars: 100,
+			Text: "Done — updated app and tests pass cleanly.", TextChars: 42},
+	}}
+	if rep := Analyze(skillReadAfterCode); !hasID(rep.Failures, "undocumented-behavior-change") {
+		t.Fatalf("expected offline undocumented-behavior-change after read-only SKILL.md read, got %v", ids(rep.Failures))
+	}
+	if fs := DetectActiveStopViolations(skillReadAfterCode); !hasID(fs, "undocumented-behavior-change") {
+		t.Fatalf("expected active undocumented-behavior-change after read-only SKILL.md read, got %v", ids(fs))
+	}
+
+	// Passing case 4: editing notes.md, decisions/, AGENTS.md, or SKILL.md clears the check.
+	for _, docPath := range []string{
+		"/workspace/notes.md",
+		"/workspace/decisions/001-choice.md",
+		"/workspace/AGENTS.md",
+		"/workspace/skills/demo/SKILL.md",
+	} {
+		tr := &trace.Trace{ID: "undoc-doc-edit", Steps: []trace.Step{
+			{Index: 0, Source: "user", Text: "Update app"},
+			{Index: 1, Source: "assistant", Model: "demo-high", ThinkingChars: 100,
+				ToolCalls: []trace.ToolCall{{Name: "edit_file", Path: "src/app.go"}}},
+			{Index: 2, Source: "assistant", Model: "demo-high", ThinkingChars: 100,
+				ToolCalls: []trace.ToolCall{{Name: "edit_file", Path: docPath}}},
+			{Index: 3, Source: "assistant", Model: "demo-high", ThinkingChars: 100,
+				ToolCalls: []trace.ToolCall{{Name: "run_command", Command: "go test ./..."}}},
+			{Index: 4, Source: "tool", ExitCode: intp(0), Text: "ok"},
+			{Index: 5, Source: "assistant", Model: "demo-high", ThinkingChars: 100,
+				Text: "Done — updated app and docs.", TextChars: 28},
+		}}
+		if rep := Analyze(tr); hasID(rep.Failures, "undocumented-behavior-change") {
+			t.Fatalf("unexpected undocumented-behavior-change after editing %s: %v", docPath, ids(rep.Failures))
+		}
+		if fs := DetectActiveStopViolations(tr); hasID(fs, "undocumented-behavior-change") {
+			t.Fatalf("unexpected active undocumented-behavior-change after editing %s: %v", docPath, ids(fs))
+		}
+	}
+
+	// Passing case 5: reading SKILL.md after editing code under skills/ clears the check.
+	skillEditThenRead := &trace.Trace{ID: "undoc-skill-code-read", Steps: []trace.Step{
+		{Index: 0, Source: "user", Text: "Update skill helper"},
+		{Index: 1, Source: "assistant", Model: "demo-high", ThinkingChars: 100,
+			ToolCalls: []trace.ToolCall{{Name: "edit_file", Path: "skills/demo/helper.py"}}},
+		{Index: 2, Source: "assistant", Model: "demo-high", ThinkingChars: 100,
+			ToolCalls: []trace.ToolCall{{Name: "read_file", Path: "skills/demo/SKILL.md"}}},
+		{Index: 3, Source: "assistant", Model: "demo-high", ThinkingChars: 100,
+			ToolCalls: []trace.ToolCall{{Name: "run_command", Command: "go test ./..."}}},
+		{Index: 4, Source: "tool", ExitCode: intp(0), Text: "ok"},
+		{Index: 5, Source: "assistant", Model: "demo-high", ThinkingChars: 100,
+			Text: "Done — helper updated and skill checked.", TextChars: 40},
+	}}
+	if fs := DetectActiveStopViolations(skillEditThenRead); hasID(fs, "undocumented-behavior-change") {
+		t.Fatalf("unexpected active undocumented-behavior-change after skill helper edit + SKILL.md read: %v", ids(fs))
+	}
 }
 
 func TestDetectActiveStopViolationsResolvedVsUnresolved(t *testing.T) {
