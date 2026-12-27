@@ -50,6 +50,7 @@ Usage:
   qaunxi trace pin --id ID --kind failure|keeper [--detector ID] [--rule "metric<=N"] [--title T] [--session S] [--step N] [--root-cause R] [--fix F] [--store PATH]
   qaunxi trace playbook [list|remove <id>] [--store PATH] [--format text|json]
   qaunxi trace verify [session-id|path ...] [--provider all] [--dir PATH] [--limit N] [--store PATH] [--format text|json]
+  qaunxi trace health [--since 24h] [--limit 25] [--provider all] [--dir PATH] [--store PATH] [--format text|json]
   qaunxi trace experiment score <runs.json> [--min-gain 2.0] [--format text|json]
   qaunxi trace hook <antigravity|claude|codex> [--store PATH] [--state-dir DIR]
   qaunxi trace ui [--addr 127.0.0.1:8787] [--provider all] [--dir PATH] [--store PATH]`)
@@ -84,6 +85,8 @@ func runTrace(args []string, stateDir string) (int, error) {
 		return cmdTracePlaybook(rest, stateDir), nil
 	case "verify":
 		return cmdTraceVerify(rest, stateDir), nil
+	case "health":
+		return cmdTraceHealth(rest, stateDir), nil
 	case "experiment":
 		return cmdTraceExperiment(rest), nil
 	case "hook":

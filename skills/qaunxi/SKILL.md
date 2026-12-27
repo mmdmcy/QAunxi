@@ -106,6 +106,7 @@ qaunxi trace pin --id stay-under-200k --kind failure --rule "max_context_tokens<
 qaunxi trace pin --id keep-focused --kind keeper --detector focused-session-hygiene \
   --title "Keep focused session under 150k"
 qaunxi trace verify <session-id>   # exit 0 clean, 1 regressed/drifted
+qaunxi trace health --format json  # read-only drift check (exit 0, findings[])
 qaunxi trace ui --addr 127.0.0.1:8787
 ```
 

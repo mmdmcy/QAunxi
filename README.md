@@ -82,7 +82,9 @@ qaunxi trace pin --id keep-thinking --kind keeper --detector disciplined-thinkin
   --title "Keep thinking coverage >=70%"
 
 # 5. Verify sessions against the playbook (exit 0 clean, 1 regressed/drifted)
+#    or run a read-only drift health check over recent interactive sessions
 qaunxi trace verify <session-id>
+qaunxi trace health --format json
 qaunxi trace playbook list
 
 # 6. Diff two runs side-by-side or score blinded A/B/C experiments
