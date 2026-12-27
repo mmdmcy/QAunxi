@@ -98,8 +98,8 @@ func TestZeroThinkingSkipsHighEffortMechanicalWrites(t *testing.T) {
 		ID: "med-reply-bad",
 		Steps: []trace.Step{
 			{Index: 0, Source: "user", Text: "Build it.", TextChars: 9},
-			{Index: 1, Source: "assistant", Model: "gemini-4-neon-medium", OutputTokens: 500, ThinkingChars: 0, Text: "Here is a long answer without thinking."},
-			{Index: 2, Source: "assistant", Model: "gemini-4-neon-medium", OutputTokens: 500, ThinkingChars: 0, Text: "Another unthinking answer."},
+			{Index: 1, Source: "assistant", Model: "gemini-4-neon-medium", OutputTokens: 500, ThinkingChars: 0, Text: strings.Repeat("a", 1900), TextChars: 1900},
+			{Index: 2, Source: "assistant", Model: "gemini-4-neon-medium", OutputTokens: 500, ThinkingChars: 0, Text: strings.Repeat("b", 1900), TextChars: 1900},
 		},
 	}
 	if !hasID(Analyze(badTrace).Failures, "zero-thinking-complex-turn") {
@@ -222,15 +222,19 @@ func TestAllFailureDetectors(t *testing.T) {
 		Index: 22, Source: "assistant", Model: "gemini-4-neon-medium",
 		InputTokens: 40000, CacheReadTokens: 0, OutputTokens: 100, ContextTokens: 40000,
 	})
-	// Edit without verify + done claim + tool error cascade + frustration
+	// Edit without verify + done claim + tool error cascade (3 consecutive errors) + frustration
 	steps = append(steps,
 		trace.Step{Index: 23, Source: "assistant", Model: "gemini-4-neon-medium", ToolCalls: []trace.ToolCall{{Name: "edit_file", Path: "/workspace/app/b.go"}}},
 		trace.Step{Index: 24, Source: "tool", IsError: true, ExitCode: intp(1), Text: "error 1"},
 		trace.Step{Index: 25, Source: "tool", IsError: true, ExitCode: intp(1), Text: "error 2"},
-		trace.Step{Index: 26, Source: "assistant", Model: "gemini-4-neon-medium", Text: "Done — fixed everything and ready to use!", TextChars: 42},
-		trace.Step{Index: 27, Source: "user", Text: "This doesn't work, stop making me be your human QA!"},
+		trace.Step{Index: 26, Source: "tool", IsError: true, ExitCode: intp(1), Text: "error 3"},
+		trace.Step{Index: 27, Source: "assistant", Model: "gemini-4-neon-medium", Text: "Done — fixed everything and ready to use!", TextChars: 42},
+		trace.Step{Index: 28, Source: "user", Text: "This doesn't work, stop making me be your human QA!"},
 	)
-	for i := 28; i <= 260; i++ {
+	for i := 29; i <= 45; i++ {
+		steps = append(steps, trace.Step{Index: i, Source: "user", Text: "next question"})
+	}
+	for i := 46; i <= 265; i++ {
 		steps = append(steps, trace.Step{Index: i, Source: "tool", Text: "log"})
 	}
 	tr := &trace.Trace{ID: "bad-all", Provider: "antigravity", Steps: steps}
@@ -536,7 +540,7 @@ func TestDetectActiveStopViolationsResolvedVsUnresolved(t *testing.T) {
 }
 
 func TestZeroThinkingHiddenReasoningThreshold(t *testing.T) {
-	// High-effort mechanical tool turns with real hidden reasoning (>=150 tokens) are reasoned.
+	// High-effort tool turns with hidden reasoning (>0) or pure tool continuations do not trigger.
 	reasoned := &trace.Trace{ID: "hid-reasoned", Steps: []trace.Step{
 		{Index: 0, Source: "user", Text: "Inspect files", TextChars: 13},
 		{Index: 1, Source: "assistant", Model: "gemini-helium-high", OutputTokens: 300, ThinkingChars: 0,
@@ -544,36 +548,126 @@ func TestZeroThinkingHiddenReasoningThreshold(t *testing.T) {
 				{Name: "read_file", Path: "/workspace/a.go"},
 				{Name: "read_file", Path: "/workspace/b.go"},
 			}},
-		{Index: 2, Source: "assistant", Model: "gemini-helium-high", OutputTokens: 200, ThinkingChars: 300,
-			Text: "Checked both files.", TextChars: 19},
+		{Index: 2, Source: "assistant", Model: "gemini-helium-high", OutputTokens: 60, ThinkingChars: 0,
+			ToolCalls: []trace.ToolCall{
+				{Name: "read_file", Path: "/workspace/c.go"},
+				{Name: "read_file", Path: "/workspace/d.go"},
+			}},
+		{Index: 3, Source: "assistant", Model: "gemini-helium-high", OutputTokens: 200, ThinkingChars: 300,
+			Text: "Checked files.", TextChars: 14},
 	}}
 	if hasID(Analyze(reasoned).Failures, "zero-thinking-complex-turn") {
-		t.Fatalf("expected high-effort tool turn with hidden>=150 not to trigger zero-thinking-complex-turn")
+		t.Fatalf("expected high-effort tool continuations and hidden reasoning not to trigger zero-thinking-complex-turn")
 	}
 
-	// High-effort shallow tool turn (hidden < 100) MUST still be flagged.
-	shallowTool := &trace.Trace{ID: "hid-shallow-tool", Steps: []trace.Step{
-		{Index: 0, Source: "user", Text: "Inspect files", TextChars: 13},
-		{Index: 1, Source: "assistant", Model: "gemini-helium-high", OutputTokens: 60, ThinkingChars: 0,
-			ToolCalls: []trace.ToolCall{
-				{Name: "read_file", Path: "/workspace/a.go"},
-				{Name: "read_file", Path: "/workspace/b.go"},
-			}},
-		{Index: 2, Source: "assistant", Model: "gemini-helium-high", OutputTokens: 60, ThinkingChars: 0,
-			Text: strings.Repeat("x", 228), TextChars: 228},
-	}}
-	if !hasID(Analyze(shallowTool).Failures, "zero-thinking-complex-turn") {
-		t.Fatalf("expected shallow high-effort turns (hidden<100) to trigger zero-thinking-complex-turn")
-	}
-
-	// High-effort shallow final reply (hidden < 100) MUST be flagged.
-	shallowFinal := &trace.Trace{ID: "hid-shallow-final", Steps: []trace.Step{
+	// Single long final reply with zero hidden thinking on high-effort must not trigger.
+	singleLongFinal := &trace.Trace{ID: "hid-single-long-final", Steps: []trace.Step{
 		{Index: 0, Source: "user", Text: "Explain", TextChars: 7},
-		{Index: 1, Source: "assistant", Model: "gemini-helium-high", OutputTokens: 80, ThinkingChars: 0,
-			Text: strings.Repeat("a", 304), TextChars: 304},
+		{Index: 1, Source: "assistant", Model: "gemini-helium-high", OutputTokens: 100, ThinkingChars: 0,
+			Text: strings.Repeat("a", 500), TextChars: 500},
 	}}
-	if !hasID(Analyze(shallowFinal).Failures, "zero-thinking-complex-turn") {
-		t.Fatalf("expected shallow high-effort final reply (hidden<100) to trigger zero-thinking-complex-turn")
+	if hasID(Analyze(singleLongFinal).Failures, "zero-thinking-complex-turn") {
+		t.Fatalf("expected single high-effort zero-thinking final reply not to trigger zero-thinking-complex-turn")
+	}
+
+	// Multiple long final replies (>=400 chars, no tool calls) with zero visible and zero hidden thinking MUST trigger,
+	// and recommendation text must NOT suggest pinning -high when already on -high.
+	multiLongFinal := &trace.Trace{ID: "hid-multi-long-final", Steps: []trace.Step{
+		{Index: 0, Source: "user", Text: "Explain", TextChars: 7},
+		{Index: 1, Source: "assistant", Model: "gemini-4-neon-high", OutputTokens: 100, ThinkingChars: 0,
+			Text: strings.Repeat("a", 450), TextChars: 450},
+		{Index: 2, Source: "user", Text: "Continue", TextChars: 8},
+		{Index: 3, Source: "assistant", Model: "gemini-4-neon-high", OutputTokens: 100, ThinkingChars: 0,
+			Text: strings.Repeat("b", 450), TextChars: 450},
+	}}
+	rep := Analyze(multiLongFinal)
+	if !hasID(rep.Failures, "zero-thinking-complex-turn") {
+		t.Fatalf("expected multiple long zero-thinking high-effort final replies to trigger zero-thinking-complex-turn")
+	}
+	for _, f := range rep.Failures {
+		if f.ID == "zero-thinking-complex-turn" && strings.Contains(f.SuggestedFix, "gemini-4-neon-high") {
+			t.Fatalf("fix should not suggest pinning -high when already on -high: %q", f.SuggestedFix)
+		}
+	}
+}
+
+func TestNoisyDetectorThresholds(t *testing.T) {
+	// 1. tool-error-cascade: 2 consecutive errors do not trigger; 3 do.
+	twoErr := &trace.Trace{ID: "err-2", Steps: []trace.Step{
+		{Index: 0, Source: "user", Text: "Check"},
+		{Index: 1, Source: "tool", IsError: true, ExitCode: intp(1), Text: "fail 1"},
+		{Index: 2, Source: "tool", IsError: true, ExitCode: intp(1), Text: "fail 2"},
+	}}
+	if hasID(Analyze(twoErr).Failures, "tool-error-cascade") {
+		t.Fatalf("expected 2 consecutive errors not to trigger tool-error-cascade")
+	}
+	threeErr := &trace.Trace{ID: "err-3", Steps: []trace.Step{
+		{Index: 0, Source: "user", Text: "Check"},
+		{Index: 1, Source: "tool", IsError: true, ExitCode: intp(1), Text: "fail 1"},
+		{Index: 2, Source: "tool", IsError: true, ExitCode: intp(1), Text: "fail 2"},
+		{Index: 3, Source: "tool", IsError: true, ExitCode: intp(1), Text: "fail 3"},
+	}}
+	if !hasID(Analyze(threeErr).Failures, "tool-error-cascade") {
+		t.Fatalf("expected 3 consecutive errors to trigger tool-error-cascade")
+	}
+
+	// 2. session-topic-overload: focused 4-turn session with 426 steps does not trigger;
+	// 13 turns with 260 steps and 16 turns with 40 steps do trigger.
+	var focusedSteps []trace.Step
+	for i := range 4 {
+		focusedSteps = append(focusedSteps, trace.Step{Index: i, Source: "user", Text: "continue"})
+	}
+	for i := 4; i < 426; i++ {
+		focusedSteps = append(focusedSteps, trace.Step{Index: i, Source: "tool", Text: "ok"})
+	}
+	if hasID(Analyze(&trace.Trace{ID: "focused-426", Steps: focusedSteps}).Failures, "session-topic-overload") {
+		t.Fatalf("expected 4-turn 426-step session not to trigger session-topic-overload")
+	}
+	var overload13 []trace.Step
+	for i := range 13 {
+		overload13 = append(overload13, trace.Step{Index: i, Source: "user", Text: "topic"})
+	}
+	for i := 13; i < 260; i++ {
+		overload13 = append(overload13, trace.Step{Index: i, Source: "tool", Text: "ok"})
+	}
+	if !hasID(Analyze(&trace.Trace{ID: "overload-13", Steps: overload13}).Failures, "session-topic-overload") {
+		t.Fatalf("expected 13-turn 260-step session to trigger session-topic-overload")
+	}
+	var overload16 []trace.Step
+	for i := range 16 {
+		overload16 = append(overload16, trace.Step{Index: i, Source: "user", Text: "topic"})
+	}
+	for i := 16; i < 40; i++ {
+		overload16 = append(overload16, trace.Step{Index: i, Source: "tool", Text: "ok"})
+	}
+	if !hasID(Analyze(&trace.Trace{ID: "overload-16", Steps: overload16}).Failures, "session-topic-overload") {
+		t.Fatalf("expected 16-turn 40-step session to trigger session-topic-overload")
+	}
+
+	// 3. user-frustration-escalation: third-party complaints ignored; agent-directed cues caught.
+	thirdParty := &trace.Trace{ID: "frust-3p", Steps: []trace.Step{
+		{Index: 0, Source: "user", Text: "Check this tool"},
+		{Index: 1, Source: "assistant", Text: "Checking."},
+		{Index: 2, Source: "user", Text: "I'm tired of that vendor CLI, it doesnt work and cant u look at the mess?"},
+	}}
+	if Analyze(thirdParty).Metrics.FrustrationTurns != 0 {
+		t.Fatalf("expected third-party tool complaint not to trigger frustration, got %d", Analyze(thirdParty).Metrics.FrustrationTurns)
+	}
+	for _, msg := range []string{
+		"still broken after your edit",
+		"why did you skip the tests?",
+		"I had to repeat myself twice",
+		"what happened to the config file?",
+		"stop doing that please",
+	} {
+		tr := &trace.Trace{ID: "frust-agent", Steps: []trace.Step{
+			{Index: 0, Source: "user", Text: "Fix it"},
+			{Index: 1, Source: "assistant", Text: "Done."},
+			{Index: 2, Source: "user", Text: msg},
+		}}
+		if !hasID(Analyze(tr).Failures, "user-frustration-escalation") {
+			t.Fatalf("expected frustration cue %q to trigger user-frustration-escalation", msg)
+		}
 	}
 }
 

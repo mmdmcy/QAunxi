@@ -10,7 +10,7 @@ import (
 )
 
 var (
-	rxFrustration    = regexp.MustCompile(`(?i)\b(sucks|terrible|ugly|disgusting|disappointed|whats wrong with you|what's wrong with you|quit saying|doesnt work|doesn't work|not happy|tired of|human qa|why did it take|i just told you|cant u|can't you|cmon|what a joke|mess|chaos|stop making me)\b`)
+	rxFrustration    = regexp.MustCompile(`(?i)\b(whats wrong with you|what's wrong with you|quit saying|not happy|human qa|why did it take|i just told you|what happened to|still broken|why did you|stop doing|stop making me|had to repeat|what a joke|disappointed)\b`)
 	rxPraise         = regexp.MustCompile(`(?i)\b(very good|great|nice|much better|bingo|worked|perfect|awesome|love it)\b`)
 	rxNegConstraint  = regexp.MustCompile(`(?i)\b(don'?t|do not|never|no|avoid|without)\s+(?:want|make|build|use|add|create|give me)?\s*(?:a\s+)?(powerpoint|slide deck|slides|presentation|separate tab|multiple tabs|tabs|wall of text|blocks? of text|push|manual command|artifact|placeholder|mock)\b`)
 	rxDoneClaim      = regexp.MustCompile(`(?i)(?:^\s*\*{0,2}done\b|\bfixed\b|\ball tests pass\b|\bverified live\b|\beverything (?:is|works)\b|\bready to use\b)`)
@@ -214,16 +214,29 @@ func runDetectors(tr *trace.Trace, r *Report) (failures, keepers []Finding) {
 		if st.Source != "assistant" || st.ThinkingChars > 0 {
 			continue
 		}
+		hiddenTok := estimateHiddenThinkingTokens(st)
+		if hiddenTok > 0 {
+			continue
+		}
+		modelLow := strings.ToLower(st.Model)
+		isHighEffort := strings.Contains(modelLow, "-high") || strings.Contains(modelLow, "-xhigh") || strings.Contains(modelLow, "-max")
+		if isHighEffort {
+			// High/xhigh models often omit visible thought summaries on tool-continuation turns.
+			if st.TextChars == 0 && len(st.ToolCalls) > 0 {
+				continue
+			}
+			// Only flag high/xhigh models on long final replies with zero visible and zero hidden thinking.
+			if len(st.ToolCalls) == 0 && st.TextChars >= 400 {
+				zeroComplexCount++
+				if zeroComplexStep == -1 {
+					zeroComplexStep = st.Index
+				}
+			}
+			continue
+		}
 		prevUserLen := 0
 		if i > 0 && tr.Steps[i-1].Source == "user" {
 			prevUserLen = tr.Steps[i-1].TextChars
-		}
-		hiddenTok := estimateHiddenThinkingTokens(st)
-		modelLow := strings.ToLower(st.Model)
-		isHighEffort := strings.Contains(modelLow, "-high") || strings.Contains(modelLow, "-xhigh") || strings.Contains(modelLow, "-max")
-		// On high-effort models, mechanical tool turns with real hidden reasoning count as reasoned.
-		if isHighEffort && len(st.ToolCalls) > 0 && hiddenTok >= 150 {
-			continue
 		}
 		onlyMechanicalWrites := len(st.ToolCalls) > 0
 		for _, tc := range st.ToolCalls {
@@ -233,26 +246,27 @@ func runDetectors(tr *trace.Trace, r *Report) (failures, keepers []Finding) {
 				break
 			}
 		}
-		// Skip mechanical batched file writes on high/xhigh executor models when hidden compute is present.
-		if isHighEffort && onlyMechanicalWrites && prevUserLen < 180 && hiddenTok >= 100 {
-			continue
-		}
-		isShallowHighFinal := isHighEffort && len(st.ToolCalls) == 0 && st.OutputTokens > 0 && hiddenTok < 100
-		isShallowHighTool := isHighEffort && len(st.ToolCalls) > 0 && st.OutputTokens > 0 && hiddenTok < 100
-		isComplexReply := len(st.ToolCalls) == 0 && (st.OutputTokens >= 250 || isShallowHighFinal)
+		isComplexReply := len(st.ToolCalls) == 0 && st.OutputTokens >= 250
 		isComplexNonWrite := len(st.ToolCalls) >= 2 && !onlyMechanicalWrites
-		isBigLowEffort := !isHighEffort && (len(st.ToolCalls) >= 2 || st.OutputTokens >= 400)
-		if prevUserLen >= 180 || isComplexReply || isComplexNonWrite || isBigLowEffort || isShallowHighTool {
+		isBigLowEffort := len(st.ToolCalls) >= 2 || st.OutputTokens >= 400
+		if prevUserLen >= 180 || isComplexReply || isComplexNonWrite || isBigLowEffort {
 			zeroComplexCount++
 			if zeroComplexStep == -1 {
 				zeroComplexStep = st.Index
 			}
 		}
 	}
-	if zeroComplexCount > 0 && (zeroComplexCount >= 2 || float64(m.EmptyThinkSteps)/float64(max(1, m.AssistantSteps)) >= 0.35) {
+	pmLow := strings.ToLower(r.PrimaryModel)
+	primaryIsHigh := strings.Contains(pmLow, "-high") || strings.Contains(pmLow, "-xhigh") || strings.Contains(pmLow, "-max")
+	shouldFlagZero := zeroComplexCount >= 2 || (!primaryIsHigh && zeroComplexCount > 0 && float64(m.EmptyThinkSteps)/float64(max(1, m.AssistantSteps)) >= 0.35)
+	if shouldFlagZero {
 		sev := "medium"
 		if zeroComplexCount >= 5 {
 			sev = "high"
+		}
+		fix := "Pin thinking effort to High or xhigh (for example gemini-4-neon-high or gemini-helium-xhigh) instead of Low or Medium defaults."
+		if primaryIsHigh {
+			fix = "Session already runs on High/xhigh effort; inspect transcript for truncated output or missing reasoning summaries on final replies."
 		}
 		failures = append(failures, Finding{
 			ID:           "zero-thinking-complex-turn",
@@ -262,7 +276,7 @@ func runDetectors(tr *trace.Trace, r *Report) (failures, keepers []Finding) {
 			StepIndex:    zeroComplexStep,
 			Evidence:     fmt.Sprintf("%d complex assistant steps had 0 thinking chars (%d/%d total empty)", zeroComplexCount, m.EmptyThinkSteps, m.AssistantSteps),
 			Mechanism:    "When test-time compute drops to zero, the model emits its first high-probability continuation straight from surface priors without checking constraints, tool state, or negative instructions.",
-			SuggestedFix: "Pin thinking effort to High or xhigh (for example gemini-4-neon-high or gemini-helium-xhigh) and switch default Medium sessions to Orchestrator.",
+			SuggestedFix: fix,
 			MetricValue:  float64(zeroComplexCount),
 		})
 	}
@@ -310,9 +324,9 @@ func runDetectors(tr *trace.Trace, r *Report) (failures, keepers []Finding) {
 	}
 
 	// 4. session-topic-overload
-	if !r.IsSubagent && (m.TotalSteps > 250 || m.UserTurns > 15) {
+	if !r.IsSubagent && (m.UserTurns > 15 || (m.UserTurns > 12 && m.TotalSteps > 250)) {
 		sev := "medium"
-		if m.TotalSteps > 600 || m.UserTurns > 40 {
+		if m.UserTurns > 40 || (m.UserTurns > 15 && m.TotalSteps > 600) {
 			sev = "high"
 		}
 		failures = append(failures, Finding{
@@ -416,7 +430,7 @@ func runDetectors(tr *trace.Trace, r *Report) (failures, keepers []Finding) {
 	// 9. tool-error-cascade
 	if idx, streak, ok := detectToolErrorCascade(tr); ok {
 		sev := "medium"
-		if streak >= 3 {
+		if streak >= 4 {
 			sev = "high"
 		}
 		failures = append(failures, Finding{
@@ -817,7 +831,7 @@ func detectToolErrorCascade(tr *trace.Trace) (int, int, bool) {
 			}
 		}
 	}
-	return startIdx, maxStreak, maxStreak >= 2
+	return startIdx, maxStreak, maxStreak >= 3
 }
 
 func detectWallOfText(tr *trace.Trace) (int, int, bool, bool) {
