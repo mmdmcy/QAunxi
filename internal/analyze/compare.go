@@ -7,14 +7,14 @@ import (
 
 // ModelSummary aggregates metrics across all sessions sharing a primary model/effort ID.
 type ModelSummary struct {
-	Model              string  `json:"model"`
-	Sessions           int     `json:"sessions"`
-	AssistantSteps     int     `json:"assistant_steps"`
-	AvgHealthScore     float64 `json:"avg_health_score"`
-	AvgCacheHitRatio   float64 `json:"avg_cache_hit_ratio"`
-	AvgOutputTokens    float64 `json:"avg_output_tokens"`
-	AvgThinkingChars   float64 `json:"avg_thinking_chars"`
-	AvgThinkingCov     float64 `json:"avg_thinking_coverage"`
+	Model                string  `json:"model"`
+	Sessions             int     `json:"sessions"`
+	AssistantSteps       int     `json:"assistant_steps"`
+	AvgHealthScore       float64 `json:"avg_health_score"`
+	AvgCacheHitRatio     float64 `json:"avg_cache_hit_ratio"`
+	AvgOutputTokens      float64 `json:"avg_output_tokens"`
+	AvgThinkingChars     float64 `json:"avg_thinking_chars"`
+	AvgThinkingCov       float64 `json:"avg_thinking_coverage"`
 	TotalCompactions     int     `json:"total_compactions"`
 	TotalFrustrations    int     `json:"total_frustrations"`
 	TotalToolErrors      int     `json:"total_tool_errors"`
@@ -47,6 +47,7 @@ func Compare(reports []Report) CompareResult {
 		dups      int
 		costUSD   float64
 		spikes    int
+		codex     bool
 	}
 	groups := map[string]*acc{}
 	for _, r := range reports {
@@ -59,6 +60,7 @@ func Compare(reports []Report) CompareResult {
 			a = &acc{}
 			groups[mod] = a
 		}
+		a.codex = a.codex || r.Provider == "codex"
 		a.sessions++
 		a.steps += r.Metrics.AssistantSteps
 		a.scoreSum += float64(r.HealthScore)
@@ -78,15 +80,15 @@ func Compare(reports []Report) CompareResult {
 	var out CompareResult
 	for mod, a := range groups {
 		ms := ModelSummary{
-			Model:              mod,
-			Sessions:           a.sessions,
-			AssistantSteps:     a.steps,
-			AvgHealthScore:     a.scoreSum / float64(max(1, a.sessions)),
-			AvgOutputTokens:    float64(a.outTok) / float64(max(1, a.steps)),
-			AvgThinkingChars:   a.thinkSum / float64(max(1, a.steps)),
-			AvgThinkingCov:     a.thinkCov / float64(max(1, a.steps)),
-			TotalCompactions:   a.compact,
-			TotalFrustrations:  a.frust,
+			Model:                mod,
+			Sessions:             a.sessions,
+			AssistantSteps:       a.steps,
+			AvgHealthScore:       a.scoreSum / float64(max(1, a.sessions)),
+			AvgOutputTokens:      float64(a.outTok) / float64(max(1, a.steps)),
+			AvgThinkingChars:     a.thinkSum / float64(max(1, a.steps)),
+			AvgThinkingCov:       a.thinkCov / float64(max(1, a.steps)),
+			TotalCompactions:     a.compact,
+			TotalFrustrations:    a.frust,
 			TotalToolErrors:      a.errs,
 			TotalDuplicateRead:   a.dups,
 			TotalEstCostUSD:      a.costUSD,
@@ -109,7 +111,7 @@ func Compare(reports []Report) CompareResult {
 		if ms.TotalCompactions > 0 {
 			out.Recommendations = append(out.Recommendations, fmt.Sprintf("%s recorded %d compaction event(s); shorten sessions before hitting the context ceiling.", ms.Model, ms.TotalCompactions))
 		}
-		if ms.AssistantSteps >= 20 && ms.AvgThinkingCov < 0.65 {
+		if !groups[ms.Model].codex && ms.AssistantSteps >= 20 && ms.AvgThinkingCov < 0.65 {
 			out.Recommendations = append(out.Recommendations, fmt.Sprintf("%s thought on only %.0f%% of steps; raise thinking effort to high/xhigh for complex work.", ms.Model, ms.AvgThinkingCov*100))
 		}
 		if ms.TotalDuplicateRead >= 10 {

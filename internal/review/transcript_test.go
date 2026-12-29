@@ -157,3 +157,20 @@ func TestExecutionSupersedesNestedOutput(t *testing.T) {
 		}
 	}
 }
+
+func TestCodexStopPromptDoesNotReplaceRequest(t *testing.T) {
+	input := `{"type":"event_msg","payload":{"type":"user_message","message":"Run tests"}}
+{"type":"event_msg","payload":{"type":"user_message","message":"<hook_prompt hook_run_id=\"stop:1\">Review</hook_prompt>"}}
+{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<hook_prompt hook_run_id=\"stop:1\">QAunxi reviewed this session before the stop</hook_prompt>"}]}}`
+	for _, followup := range []bool{false, true} {
+		want := "Run tests"
+		if followup {
+			want = "Run again"
+			input += "\n" + `{"type":"event_msg","payload":{"type":"user_message","message":"Run again"}}`
+		}
+		s, err := ParseTranscript(strings.NewReader(input), "codex", 20)
+		if err != nil || len(s.UserPrompts) == 0 || s.UserPrompts[len(s.UserPrompts)-1].Text != want {
+			t.Fatalf("prompts=%v err=%v", s.UserPrompts, err)
+		}
+	}
+}

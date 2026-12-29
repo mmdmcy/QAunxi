@@ -274,6 +274,9 @@ func isStopGateBlockStep(s trace.Step) bool {
 	if s.Source != "system" {
 		return false
 	}
+	if strings.HasPrefix(strings.TrimSpace(s.Text), `<hook_prompt hook_run_id="stop:`) {
+		return strings.Contains(s.Text, ">QAunxi reviewed this session before the stop")
+	}
 	if strings.Contains(s.Text, "Stop hook blocked termination: qaunxi Stop gate:") {
 		return true
 	}

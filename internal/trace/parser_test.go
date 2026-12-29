@@ -1,6 +1,7 @@
 package trace
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -136,5 +137,54 @@ func TestRedactPaths(t *testing.T) {
 	}
 	if strings.Contains(tr.SourcePath, dir) || !strings.HasPrefix(tr.SourcePath, "~/") {
 		t.Fatalf("SourcePath not redacted: %q", tr.SourcePath)
+	}
+}
+
+func TestCodexScriptResults(t *testing.T) {
+	const ok = `{"chunk_id":"abc","exit_code":0,"output":"Command exited with code 2"}`
+	const failed = `{"chunk_id":"def","exit_code":4,"output":"failed"}`
+	const running = `{"chunk_id":"ghi","session_id":1,"output":""}`
+	for _, tc := range []struct {
+		body string
+		want int
+	}{
+		{ok, 0}, {failed, 4}, {ok + "\n" + failed, 4}, {failed + "\n" + ok, 4},
+		{running, -1}, {ok + "\n" + running, -1}, {`{"exit_code":0}`, -1},
+	} {
+		p := filepath.Join(t.TempDir(), "rollout.jsonl")
+		out := "Script completed\nWall time 0.1 seconds\nOutput:\n" + tc.body
+		line := fmt.Sprintf(`{"type":"response_item","payload":{"type":"custom_tool_call_output","output":[{"type":"input_text","text":%q}]}}`, out)
+		if err := os.WriteFile(p, []byte(line+"\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		tr, err := ParseCodex(p, ParseOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		st := tr.Steps[0]
+		got := -1
+		if st.ExitCode != nil {
+			got = *st.ExitCode
+		}
+		if got != tc.want || st.IsError != (tc.want > 0) {
+			t.Errorf("%s: got %d error=%v want %d", tc.body, got, st.IsError, tc.want)
+		}
+	}
+}
+
+func TestCodexForkKeepsOwnIdentity(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "rollout.jsonl")
+	lines := `{"type":"session_meta","payload":{"id":"child","source":{"subagent":{"thread_spawn":{}}}}}
+{"type":"session_meta","payload":{"id":"parent","source":"cli"}}
+{"type":"response_item","payload":{"type":"message","role":"user","content":"Check this"}}`
+	if err := os.WriteFile(p, []byte(lines), 0600); err != nil {
+		t.Fatal(err)
+	}
+	tr, err := ParseCodex(p, ParseOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tr.ID != "child" || !tr.IsSubagent {
+		t.Fatalf("id=%s subagent=%t", tr.ID, tr.IsSubagent)
 	}
 }

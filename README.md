@@ -59,6 +59,13 @@ playbook, and fail-open hook handler for **Antigravity (Gemini)**, **Codex**,
 **Claude Code**, and generic JSONL transcripts. No Node.js, Playwright, or
 network access is needed.
 
+Codex Stop prompts count as hook feedback and keep the current request’s
+verification window open. Trace health excludes marked child sessions, even
+when they contain a copy of the parent conversation. Missing Codex reasoning
+summaries do not establish the model’s effort level. A structured command
+exit status counts toward tool errors independently of whether the reviewer
+can match that command to a particular test claim.
+
 Prebuilt static binaries (Linux amd64/arm64, macOS arm64, Windows
 `qaunxi-windows-amd64.exe`) are produced by `scripts/build-release.sh` and
 attached to GitHub Releases. On Windows, download `qaunxi-windows-amd64.exe`,

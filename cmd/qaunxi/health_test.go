@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"qaunxi/internal/playbook"
+	"qaunxi/internal/trace"
 )
 
 func writeHealthTranscript(t *testing.T, brainDir, convID string, lines []string, modTime time.Time) string {
@@ -236,5 +237,22 @@ func TestTraceHealthInvalidFlagsAndTextOutput(t *testing.T) {
 	})
 	if code != 0 || !strings.Contains(out, "0 interactive session(s) in last 24h, 0 finding(s)") {
 		t.Fatalf("unexpected text output: code=%d out=%q", code, out)
+	}
+}
+
+func TestCodexStopFeedback(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "rollout.jsonl")
+	input := `{"type":"response_item","payload":{"type":"message","role":"user","content":"Run tests"}}
+{"type":"response_item","payload":{"type":"message","role":"user","content":"<hook_prompt hook_run_id=\"stop:1\">QAunxi reviewed this session before the stop</hook_prompt>"}}
+{"type":"response_item","payload":{"type":"message","role":"user","content":"<hook_prompt hook_run_id=\"stop:2\">Another hook</hook_prompt>"}}`
+	if err := os.WriteFile(p, []byte(input), 0600); err != nil {
+		t.Fatal(err)
+	}
+	tr, err := trace.ParseCodex(p, trace.ParseOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if countStopGateBlocks(tr) != 1 || tr.Steps[1].Source != "system" || tr.Steps[0].Source != "user" {
+		t.Fatal("incorrect Stop feedback classification")
 	}
 }

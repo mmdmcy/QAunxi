@@ -270,6 +270,9 @@ func ParseTranscript(r io.Reader, agent string, maxEvents int) (Session, error) 
 		if typ == "event_msg" {
 			switch pt {
 			case "user_message":
+				if isHookPrompt(txt(p["message"])) {
+					continue
+				}
 				addtext(&s, true, Text{Timestamp: ts, Text: txt(p["message"])}, maxEvents)
 			case "agent_message":
 				addtext(&s, false, Text{Timestamp: ts, Text: txt(p["message"]), Phase: txt(p["phase"])}, maxEvents)
@@ -496,7 +499,14 @@ func claudePrompt(s string) string {
 	}
 	return s
 }
+func isHookPrompt(s string) bool {
+	return strings.HasPrefix(strings.TrimSpace(s), `<hook_prompt hook_run_id="`)
+}
 func codexPrompt(s string) string {
+	// Stop feedback belongs to the current request and its evidence window.
+	if isHookPrompt(s) {
+		return ""
+	}
 	if m := rx(`(?i)\bUser request:\s*`).FindStringIndex(s); m != nil {
 		return strings.TrimSpace(s[m[1]:])
 	}

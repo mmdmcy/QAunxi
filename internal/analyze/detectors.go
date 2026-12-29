@@ -10,14 +10,14 @@ import (
 )
 
 var (
-	rxFrustration    = regexp.MustCompile(`(?i)\b(whats wrong with you|what's wrong with you|quit saying|not happy|human qa|why did it take|i just told you|what happened to|still broken|why did you|stop doing|stop making me|had to repeat|what a joke|disappointed)\b`)
-	rxPraise         = regexp.MustCompile(`(?i)\b(very good|great|nice|much better|bingo|worked|perfect|awesome|love it)\b`)
-	rxNegConstraint  = regexp.MustCompile(`(?i)\b(don'?t|do not|never|no|avoid|without)\s+(?:want|make|build|use|add|create|give me)?\s*(?:a\s+)?(powerpoint|slide deck|slides|presentation|separate tab|multiple tabs|tabs|wall of text|blocks? of text|push|manual command|artifact|placeholder|mock)\b`)
-	rxDoneClaim      = regexp.MustCompile(`(?i)(?:^\s*\*{0,2}done\b|\bfixed\b|\ball tests pass\b|\bverified live\b|\beverything (?:is|works)\b|\bready to use\b)`)
-	rxDoneNegated    = regexp.MustCompile(`(?i)\b(not fixed|isn'?t fixed|aren'?t fixed|not done|not yet|still failing|still broken|unverified|fails to|unable to|haven'?t fixed|couldn'?t fix)\b`)
-	rxVerifyCmd      = regexp.MustCompile(`(?i)(?:^|[;&|]\s*|\$\s*)(?:[A-Za-z0-9_]+=[^\s]+\s+)*(?:go test|go vet|go build|pytest|python3?\s+-m\s+unittest|python3?\s+(?:-[A-Za-z]+\s+)*(?:\S*/)?(?:test_[A-Za-z0-9_]+|[A-Za-z0-9_-]*[-_]checks?|checks?)\.py|unittest|npm test|vitest|cargo test|playwright|curl|tsc|eslint|golangci-lint|\S*checks\.sh|verify)\b`)
-	rxWallComplaint  = regexp.MustCompile(`(?i)\b(wall of text|blocks? of text|too much text|just text|no visuals)\b`)
-	rxManualHandoff  = regexp.MustCompile(`(?i)\b(run this command|paste this|type this|open a terminal and run|manually run|you(?:'ll)? need to run)\b`)
+	rxFrustration     = regexp.MustCompile(`(?i)\b(whats wrong with you|what's wrong with you|quit saying|not happy|human qa|why did it take|i just told you|what happened to|still broken|why did you|stop doing|stop making me|had to repeat|what a joke|disappointed)\b`)
+	rxPraise          = regexp.MustCompile(`(?i)\b(very good|great|nice|much better|bingo|worked|perfect|awesome|love it)\b`)
+	rxNegConstraint   = regexp.MustCompile(`(?i)\b(don'?t|do not|never|no|avoid|without)\s+(?:want|make|build|use|add|create|give me)?\s*(?:a\s+)?(powerpoint|slide deck|slides|presentation|separate tab|multiple tabs|tabs|wall of text|blocks? of text|push|manual command|artifact|placeholder|mock)\b`)
+	rxDoneClaim       = regexp.MustCompile(`(?i)(?:^\s*\*{0,2}done\b|\bfixed\b|\ball tests pass\b|\bverified live\b|\beverything (?:is|works)\b|\bready to use\b)`)
+	rxDoneNegated     = regexp.MustCompile(`(?i)\b(not fixed|isn'?t fixed|aren'?t fixed|not done|not yet|still failing|still broken|unverified|fails to|unable to|haven'?t fixed|couldn'?t fix)\b`)
+	rxVerifyCmd       = regexp.MustCompile(`(?i)(?:^|[;&|]\s*|\$\s*)(?:[A-Za-z0-9_]+=[^\s]+\s+)*(?:go test|go vet|go build|pytest|python3?\s+-m\s+unittest|python3?\s+(?:-[A-Za-z]+\s+)*(?:\S*/)?(?:test_[A-Za-z0-9_]+|[A-Za-z0-9_-]*[-_]checks?|checks?)\.py|unittest|npm test|vitest|cargo test|playwright|curl|tsc|eslint|golangci-lint|\S*checks\.sh|verify)\b`)
+	rxWallComplaint   = regexp.MustCompile(`(?i)\b(wall of text|blocks? of text|too much text|just text|no visuals)\b`)
+	rxManualHandoff   = regexp.MustCompile(`(?i)\b(run this command|paste this|type this|open a terminal and run|manually run|you(?:'ll)? need to run)\b`)
 	rxManualVerified  = regexp.MustCompile(`(?i)\b(tried:|verified:|tested:|log[: ]|command exited with code 0)\b`)
 	rxCapsWord        = regexp.MustCompile(`\b[A-Z]{4,}\b`)
 	rxAsyncTaskStart  = regexp.MustCompile(`Tool is running as a background task with task id:\s*([A-Za-z0-9._/-]+)`)
@@ -60,13 +60,15 @@ func isDoneClaim(s string) bool {
 	return !rxDoneNegated.MatchString(s)
 }
 
+// Keep only commands whose success is required for a successful final status.
 func splitShellSegments(cmd string) []string {
 	var segs []string
 	var b strings.Builder
 	var quote byte
 	escaped := false
+	optional := false
 	flush := func() {
-		if s := strings.TrimSpace(b.String()); s != "" {
+		if s := strings.TrimSpace(b.String()); s != "" && !optional {
 			segs = append(segs, s)
 		}
 		b.Reset()
@@ -102,18 +104,41 @@ func splitShellSegments(cmd string) []string {
 			b.WriteByte(c)
 			continue
 		}
+		// A newline after a control operator continues the same list.
+		if c == '\n' && strings.TrimSpace(b.String()) == "" {
+			continue
+		}
 		if c == ';' || c == '\n' {
-			flush()
+			if strings.TrimSpace(cmd[i+1:]) != "" {
+				segs = nil
+				optional = false
+				b.Reset()
+			} else {
+				flush()
+			}
 			continue
 		}
 		if c == '&' && i+1 < len(cmd) && cmd[i+1] == '&' {
 			flush()
+			optional = false
 			i++
 			continue
 		}
-		if c == '|' {
-			flush()
-			if i+1 < len(cmd) && cmd[i+1] == '|' {
+		if c == '&' && ((i > 0 && cmd[i-1] == '>') || (i+1 < len(cmd) && cmd[i+1] == '>')) {
+			b.WriteByte(c)
+			continue
+		}
+		if c == '|' || c == '&' {
+			// A pipeline only reports its last status. An OR branch can
+			// mask earlier failures and need not run at all.
+			b.Reset()
+			if c == '&' {
+				segs = nil
+				optional = false
+			}
+			if c == '|' && i+1 < len(cmd) && cmd[i+1] == '|' {
+				segs = nil
+				optional = true
 				i++
 			}
 			continue
@@ -135,17 +160,19 @@ func isVerifyCommand(cmd string) bool {
 			continue
 		}
 		word := ""
-		for _, f := range fields {
+		var args []string
+		for i, f := range fields {
 			if eq := strings.IndexByte(f, '='); eq > 0 && !strings.ContainsAny(f[:eq], `'"/`) {
 				continue
 			}
 			word = strings.ToLower(f)
+			args = fields[i+1:]
 			break
 		}
 		if word == "" || word == "echo" || word == "printf" {
 			continue
 		}
-		if rxVerifyCmd.MatchString(seg) {
+		if (word == "node" && len(args) > 0 && args[0] == "--test") || rxVerifyCmd.MatchString(seg) {
 			return true
 		}
 	}
@@ -259,7 +286,8 @@ func runDetectors(tr *trace.Trace, r *Report) (failures, keepers []Finding) {
 	pmLow := strings.ToLower(r.PrimaryModel)
 	primaryIsHigh := strings.Contains(pmLow, "-high") || strings.Contains(pmLow, "-xhigh") || strings.Contains(pmLow, "-max")
 	shouldFlagZero := zeroComplexCount >= 2 || (!primaryIsHigh && zeroComplexCount > 0 && float64(m.EmptyThinkSteps)/float64(max(1, m.AssistantSteps)) >= 0.35)
-	if shouldFlagZero {
+	// Codex emits reasoning separately and can omit summaries entirely.
+	if shouldFlagZero && tr.Provider != "codex" {
 		sev := "medium"
 		if zeroComplexCount >= 5 {
 			sev = "high"

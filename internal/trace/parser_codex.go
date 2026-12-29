@@ -15,6 +15,7 @@ func ParseCodex(path string, opts ParseOptions) (*Trace, error) {
 		SourcePath: path,
 	}
 	currentModel := ""
+	seenMeta := false
 	idx := 0
 
 	warnings, err := readJSONLLines(path, func(lineNum int, raw []byte) error {
@@ -31,6 +32,12 @@ func ParseCodex(path string, opts ParseOptions) (*Trace, error) {
 
 		switch topType {
 		case "session_meta":
+			// Forked rollouts can include the parent's metadata after their own.
+			if seenMeta {
+				return nil
+			}
+			seenMeta = true
+			tr.IsSubagent = asMap(payload["source"])["subagent"] != nil
 			if sid := asStr(payload["session_id"]); sid != "" {
 				tr.ID = sid
 			} else if sid := asStr(payload["id"]); sid != "" {
@@ -115,6 +122,9 @@ func ParseCodex(path string, opts ParseOptions) (*Trace, error) {
 				src := "assistant"
 				if role == "user" {
 					src = "user"
+					if strings.HasPrefix(strings.TrimSpace(content), `<hook_prompt hook_run_id="`) {
+						src = "system"
+					}
 				}
 				tr.Steps = append(tr.Steps, Step{
 					Index: idx, Timestamp: ts, Source: src, RawType: pType,
@@ -157,7 +167,9 @@ func ParseCodex(path string, opts ParseOptions) (*Trace, error) {
 					out = joinContentBlocks(payload["output"])
 				}
 				var exitPtr *int
-				if m := rxExitCode.FindStringSubmatch(out); len(m) == 2 {
+				if strings.HasPrefix(out, "Script completed\n") {
+					exitPtr = scriptExitCode(out)
+				} else if m := rxExitCode.FindStringSubmatch(out); len(m) == 2 {
 					if code, cerr := strconv.Atoi(m[1]); cerr == nil {
 						exitPtr = &code
 					}
@@ -194,7 +206,36 @@ func ParseCodex(path string, opts ParseOptions) (*Trace, error) {
 			break
 		}
 	}
-	tr.IsSubagent = !hasUser
+	tr.IsSubagent = tr.IsSubagent || !hasUser
 	finalizeTrace(tr, opts)
 	return tr, err
+}
+
+// Script output can contain several command results. Never infer success from
+// a partial batch or from exit messages quoted inside command output.
+func scriptExitCode(out string) *int {
+	_, body, ok := strings.Cut(out, "\nOutput:\n")
+	if !ok {
+		return nil
+	}
+	var result *int
+	incomplete := false
+	for line := range strings.SplitSeq(strings.TrimSpace(body), "\n") {
+		var chunk struct {
+			ID   string `json:"chunk_id"`
+			Code *int   `json:"exit_code"`
+		}
+		if json.Unmarshal([]byte(line), &chunk) != nil || chunk.ID == "" || chunk.Code == nil {
+			incomplete = true
+			continue
+		}
+		if *chunk.Code != 0 {
+			return chunk.Code
+		}
+		result = chunk.Code
+	}
+	if incomplete {
+		return nil
+	}
+	return result
 }

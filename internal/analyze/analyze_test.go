@@ -801,6 +801,19 @@ func TestVerifyCommandSplittingAndShortClaims(t *testing.T) {
 		{`python3 tools/doc_check.py`, true},
 		{`python3 check.py docs/OPEN.md`, true},
 		{`python3 scripts/deploy.py`, false},
+		{`node --test tests/*.test.mjs && git status`, true},
+		{`node --test || true`, false},
+		{`true || node --test`, false},
+		{"true ||\n  node --test", false},
+		{"node --test &&\n git status", true},
+		{"node --test |\n tail", false},
+		{`node --test && echo ok | tail`, true},
+		{`node --test 2>&1`, true},
+		{`go test ./... || true`, false},
+		{`node --test | tail`, false},
+		{`node --test; echo ok`, false},
+		{`echo "node --test"`, false},
+		{`node --test-reporter spec`, false},
 	}
 	for _, tc := range cases {
 		if got := isVerifyCommand(tc.cmd); got != tc.want {
@@ -968,4 +981,20 @@ func ids(fs []Finding) []string {
 		out[i] = fmt.Sprintf("%s", f.ID)
 	}
 	return out
+}
+
+func TestCodexMissingSummariesDoNotImplyLowEffort(t *testing.T) {
+	tr := &trace.Trace{Provider: "codex"}
+	for i := 0; i < 20; i++ {
+		tr.Steps = append(tr.Steps, trace.Step{Index: i, Source: "assistant", OutputTokens: 300, TextChars: 2000})
+	}
+	r := Analyze(tr)
+	if hasID(r.Failures, "zero-thinking-complex-turn") {
+		t.Error("inferred effort from missing summaries")
+	}
+	for _, msg := range Compare([]Report{r}).Recommendations {
+		if strings.Contains(msg, "raise thinking") {
+			t.Error(msg)
+		}
+	}
 }
