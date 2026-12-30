@@ -256,3 +256,47 @@ func TestCodexStopFeedback(t *testing.T) {
 		t.Fatal("incorrect Stop feedback classification")
 	}
 }
+
+func TestIsStopGateBlockStepRejectsQuotedText(t *testing.T) {
+	cases := []struct {
+		name string
+		step trace.Step
+		want bool
+	}{
+		{
+			name: "real wrapped antigravity stop block",
+			step: trace.Step{Source: "system", Text: "<SYSTEM_MESSAGE>\nStop hook blocked termination: qaunxi Stop gate: verification-theater (step 2)\n</SYSTEM_MESSAGE>"},
+			want: true,
+		},
+		{
+			name: "real plain stop gate",
+			step: trace.Step{Source: "system", Text: "qaunxi Stop gate: verification-theater (step 2)"},
+			want: true,
+		},
+		{
+			name: "inter-agent relay quoting full block prefix",
+			step: trace.Step{Source: "system", Text: "<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-30T00:00:00Z sender=abc content=Stop hook blocked termination: qaunxi Stop gate: foo\n</SYSTEM_MESSAGE>"},
+			want: false,
+		},
+		{
+			name: "background task output quoting stop gate",
+			step: trace.Step{Source: "system", Text: `<SYSTEM_MESSAGE>Task id "conv/t1" finished with result: saw "qaunxi Stop gate: foo" in logs</SYSTEM_MESSAGE>`},
+			want: false,
+		},
+		{
+			name: "quoted markdown line in system note",
+			step: trace.Step{Source: "system", Text: "<SYSTEM_MESSAGE>\n> qaunxi Stop gate: verification-theater\n</SYSTEM_MESSAGE>"},
+			want: false,
+		},
+		{
+			name: "assistant step never counts",
+			step: trace.Step{Source: "assistant", Text: "Stop hook blocked termination: qaunxi Stop gate: foo"},
+			want: false,
+		},
+	}
+	for _, tc := range cases {
+		if got := isStopGateBlockStep(tc.step); got != tc.want {
+			t.Errorf("%s: got %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}

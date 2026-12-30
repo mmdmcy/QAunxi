@@ -274,17 +274,24 @@ func isStopGateBlockStep(s trace.Step) bool {
 	if s.Source != "system" {
 		return false
 	}
-	if strings.HasPrefix(strings.TrimSpace(s.Text), `<hook_prompt hook_run_id="stop:`) {
-		return strings.Contains(s.Text, ">QAunxi reviewed this session before the stop")
+	trimmed := strings.TrimSpace(s.Text)
+	if strings.HasPrefix(trimmed, `<hook_prompt hook_run_id="stop:`) {
+		return strings.Contains(trimmed, ">QAunxi reviewed this session before the stop")
 	}
-	if strings.Contains(s.Text, "Stop hook blocked termination: qaunxi Stop gate:") {
-		return true
-	}
-	// Exclude inter-agent message relays that quote the hook text.
-	if strings.Contains(s.Text, "[Message] timestamp=") {
+	// Exclude inter-agent message relays and background task notifications that may quote hook text.
+	if strings.Contains(trimmed, "[Message] timestamp=") {
 		return false
 	}
-	return strings.Contains(s.Text, "qaunxi Stop gate:")
+	if strings.Contains(trimmed, `Task id "`) && strings.Contains(trimmed, "finished with result:") {
+		return false
+	}
+	body := trimmed
+	if strings.HasPrefix(body, "<SYSTEM_MESSAGE>") {
+		body = strings.TrimSpace(strings.TrimPrefix(body, "<SYSTEM_MESSAGE>"))
+	}
+	body = strings.TrimSpace(strings.TrimSuffix(body, "</SYSTEM_MESSAGE>"))
+	return strings.HasPrefix(body, "Stop hook blocked termination: qaunxi Stop gate:") ||
+		strings.HasPrefix(body, "qaunxi Stop gate:")
 }
 
 func shortSessionID(id string) string {
