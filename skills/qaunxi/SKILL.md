@@ -9,7 +9,9 @@ You do the work; QAunxi reviews whether the result is fit for its audience,
 with evidence. Run it, read its report, fix whole classes of issues at once,
 then run it again.
 
-## Before you judge anything
+## Before you judge anything (`qaunxi review` only)
+
+For native `qaunxi trace` commands, skip browser diagnostics and memory lookup.
 
 - `qaunxi doctor` checks Node.js, the browser it drives and the rest. Fix
   what it reports first.

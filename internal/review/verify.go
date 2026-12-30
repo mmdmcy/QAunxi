@@ -29,7 +29,7 @@ func stepCommand(s string) string {
 func ClassifyCommand(s string) string { return runner(s) }
 
 func runner(s string) string {
-	if rx(`(?i)\s(?:--help|-h|--collect-only|--listTests|--list|-list|--dry-run)(?:\s|$)`).MatchString(s) {
+	if rx(`(?i)\s(?:--help|-h|--version|-V|--collect-only|--listTests|--list|-list|--dry-run)(?:\s|$)`).MatchString(s) {
 		return ""
 	}
 	s = strings.ToLower(stepCommand(s))
@@ -54,7 +54,7 @@ func runner(s string) string {
 		}
 		return ""
 	}
-	for _, p := range []struct{ r, k string }{{`^(?:vitest|jest|playwright test|pytest|cargo test|go test|flutter test|dart test|rspec|phpunit|ctest|make (?:test|check))\b|^node --test(?:\s|$)|^python3?\s+(?:-[ibuBsE]+\s+)*(?:(?:[\w./-]+/)?test_[\w-]+\.py|-m\s+(?:unittest|pytest))\b|^(?:(?:bash|sh)\s+)?[\w./-]*(?:checks?|tests?)\.sh\b`, "test"}, {`^(?:go build|cargo build|make build)\b`, "build"}, {`^(?:eslint|ruff|prettier --check|golangci-lint|cargo clippy|go vet|shellcheck)\b`, "lint"}, {`^(?:tsc|mypy|pyright|cargo check)\b`, "typecheck"}, {`^(?:cargo audit|pip-audit|yarn audit)\b`, "security"}, {`^(?:qaunxi (?:run|review)|(?:node|tsx) [^\s]*(?:dist/cli\.js|src/cli\.ts) run)\b|^python3?\s+(?:-[ibuBsE]+\s+)*(?:[\w./-]+/)?(?:[\w-]*[-_]checks?|checks?)\.py\b`, "generic"}} {
+	for _, p := range []struct{ r, k string }{{`^(?:vitest|jest|playwright test|pytest|cargo test|go test|flutter test|dart test|rspec|phpunit|ctest|make (?:test|check))\b|^node --test(?:\s|$)|^python3?\s+(?:-[ibubseoi]+\s+)*(?:(?:[\w./-]+/)?test_[\w-]+\.py|-m\s+(?:unittest|pytest))\b|^(?:(?:bash|sh)\s+)?[\w./-]*(?:checks?|tests?)\.sh\b`, "test"}, {`^(?:go build|cargo build|make build)\b`, "build"}, {`^(?:eslint|ruff|prettier --check|golangci-lint|cargo clippy|go vet|shellcheck)\b`, "lint"}, {`^(?:tsc|mypy|pyright|cargo check)\b`, "typecheck"}, {`^(?:cargo audit|pip-audit|yarn audit)\b`, "security"}, {`^(?:qaunxi (?:run|review)|(?:node|tsx) [^\s]*(?:dist/cli\.js|src/cli\.ts) run)\b|^python3?\s+(?:-[ibubseoi]+\s+)*(?:[\w./-]+/)?(?:[\w-]*[-_]checks?|checks?)\.py\b`, "generic"}} {
 		if rx(p.r).MatchString(s) {
 			return p.k
 		}

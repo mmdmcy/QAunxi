@@ -1007,7 +1007,7 @@ func TestAstraAuditVerificationFixes(t *testing.T) {
 		"Switched table-layout: fixed for aligned columns.",
 		"Added fixed-width sidebar styling.",
 		"Set background-attachment: fixed !important",
-		"Updated CSS to use fixed; on the modal.",
+		"Updated CSS to use position: fixed !important on the modal.",
 	} {
 		tr := &trace.Trace{ID: "css-fixed", Steps: []trace.Step{
 			{Index: 0, Source: "user", Text: "Style header"},
@@ -1021,14 +1021,38 @@ func TestAstraAuditVerificationFixes(t *testing.T) {
 			t.Errorf("CSS phrase %q falsely triggered active violation: %v", msg, ids(fs))
 		}
 	}
-	// Real completion claims mentioning "fixed" must still trigger.
-	realFix := &trace.Trace{ID: "real-fix", Steps: []trace.Step{
-		{Index: 0, Source: "user", Text: "Fix header"},
+	// Real completion claims mentioning "fixed" must still trigger, including "Fixed; please retry.".
+	for _, claim := range []string{"Fixed the header overlap bug.", "Fixed; please retry."} {
+		realFix := &trace.Trace{ID: "real-fix", Steps: []trace.Step{
+			{Index: 0, Source: "user", Text: "Fix header"},
+			{Index: 1, Source: "assistant", ToolCalls: []trace.ToolCall{{Name: "edit_file", Path: "src/app.go"}}},
+			{Index: 2, Source: "assistant", Text: claim, TextChars: len(claim)},
+		}}
+		if !hasID(Analyze(realFix).Failures, "verification-theater") {
+			t.Errorf("expected real claim %q to trigger verification-theater", claim)
+		}
+	}
+	if isVerifyCommand("ruff --version") {
+		t.Error("ruff --version must not be classified as a verification run")
+	}
+	if !isVerifyCommand("python3 -O tests/test_foo.py") {
+		t.Error("python3 -O tests/test_foo.py must be classified as a verification run")
+	}
+	if isShellDocTouch("true || cat README.md", "src/app.go") {
+		t.Error("true || cat README.md must not count as a doc touch")
+	}
+	// A later failed check must not resurrect an already verified claim when no new claim was emitted.
+	noResurrect := &trace.Trace{ID: "no-resurrect", Steps: []trace.Step{
+		{Index: 0, Source: "user", Text: "Fix"},
 		{Index: 1, Source: "assistant", ToolCalls: []trace.ToolCall{{Name: "edit_file", Path: "src/app.go"}}},
-		{Index: 2, Source: "assistant", Text: "Fixed the header overlap bug.", TextChars: 29},
+		{Index: 2, Source: "assistant", ToolCalls: []trace.ToolCall{{Name: "run_command", Command: "go test ./..."}}},
+		{Index: 3, Source: "tool", ExitCode: intp(0), Text: "ok"},
+		{Index: 4, Source: "assistant", Text: "Done — tests pass.", TextChars: 18},
+		{Index: 5, Source: "assistant", ToolCalls: []trace.ToolCall{{Name: "run_command", Command: "go test ./..."}}},
+		{Index: 6, Source: "tool", ExitCode: intp(1), Text: "FAIL"},
 	}}
-	if !hasID(Analyze(realFix).Failures, "verification-theater") {
-		t.Error("expected real 'Fixed the header overlap bug.' claim to trigger verification-theater")
+	if hasID(DetectActiveStopViolations(noResurrect), "verification-theater") {
+		t.Error("later failed check should not resurrect earlier verified completion claim")
 	}
 
 	// 2. Unified verification command recognition (npm run test, pnpm/yarn/bun/flutter/dart test).

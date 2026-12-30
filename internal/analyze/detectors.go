@@ -16,7 +16,7 @@ var (
 	rxNegConstraint   = regexp.MustCompile(`(?i)\b(don'?t|do not|never|no|avoid|without)\s+(?:want|make|build|use|add|create|give me)?\s*(?:a\s+)?(powerpoint|slide deck|slides|presentation|separate tab|multiple tabs|tabs|wall of text|blocks? of text|push|manual command|artifact|placeholder|mock)\b`)
 	rxDoneClaim       = regexp.MustCompile(`(?i)(?:^\s*\*{0,2}done\b|\bfixed\b|\ball tests pass\b|\bverified live\b|\beverything (?:is|works)\b|\bready to use\b)`)
 	rxDoneNegated     = regexp.MustCompile(`(?i)\b(not fixed|isn'?t fixed|aren'?t fixed|not done|not yet|still failing|still broken|unverified|fails to|unable to|haven'?t fixed|couldn'?t fix)\b`)
-	rxCSSFixed        = regexp.MustCompile(`(?i)(?:\b(?:position|background-attachment|table-layout)\s*[:=]\s*['"]?fixed['"]?\b|\bfixed-[a-z0-9]|\bfixed\s*(?:;|!important\b))`)
+	rxCSSFixed        = regexp.MustCompile(`(?i)(?:\b(?:position|background-attachment|table-layout)\s*[:=]\s*['"]?fixed['"]?\b|\bfixed-[a-z0-9]|\bfixed\s*!important\b)`)
 	rxWallComplaint   = regexp.MustCompile(`(?i)\b(wall of text|blocks? of text|too much text|just text|no visuals)\b`)
 	rxManualHandoff   = regexp.MustCompile(`(?i)\b(run this command|paste this|type this|open a terminal and run|manually run|you(?:'ll)? need to run)\b`)
 	rxManualVerified  = regexp.MustCompile(`(?i)\b(tried:|verified:|tested:|log[: ]|command exited with code 0)\b`)
@@ -1027,7 +1027,14 @@ func isShellDocTouch(cmd, lastCodePath string) bool {
 	if cmd == "" {
 		return false
 	}
+	prevAfter := ""
 	for _, step := range review.ShellSteps(cmd) {
+		after := step.After
+		if prevAfter == "||" {
+			prevAfter = after
+			continue
+		}
+		prevAfter = after
 		seg := strings.TrimSpace(step.Text)
 		if seg == "" {
 			continue
@@ -1107,14 +1114,15 @@ func detectUndocumentedBehaviorChange(tr *trace.Trace) (int, string, bool) {
 	lastCodeEdit := -1
 	lastCodePath := ""
 	lastDocTouch := -1
-	prevDocTouch := -1
 	var pendingShellDoc []bool
 	for _, st := range tr.Steps {
 		if st.Source == "tool" && len(pendingShellDoc) > 0 {
 			isDoc := pendingShellDoc[0]
 			pendingShellDoc = pendingShellDoc[1:]
-			if isDoc && (st.IsError || (st.ExitCode != nil && *st.ExitCode != 0)) {
-				lastDocTouch = prevDocTouch
+			if isDoc && !st.IsError && st.ExitCode != nil && *st.ExitCode == 0 {
+				if _, async := extractAsyncTaskStart(st.Text); !async {
+					lastDocTouch = st.Index
+				}
 			}
 			continue
 		}
@@ -1122,32 +1130,21 @@ func detectUndocumentedBehaviorChange(tr *trace.Trace) (int, string, bool) {
 			continue
 		}
 		pendingShellDoc = nil
-		stepPrevDoc := lastDocTouch
-		stepDocPassed := false
 		for _, tc := range st.ToolCalls {
 			isDocShell := false
 			if isEditTool(tc.Name) && tc.Path != "" {
 				if isDocWritePath(tc.Path) {
 					lastDocTouch = st.Index
-					stepDocPassed = true
 				} else if !isTestPath(tc.Path) && !isScratchOrTempPath(tc.Path) {
 					lastCodeEdit = st.Index
 					lastCodePath = tc.Path
 				}
 			} else if isReadTool(tc.Name) && isDocReadTouch(tc.Path, lastCodePath) {
 				lastDocTouch = st.Index
-				stepDocPassed = true
 			} else if isShellTool(tc.Name) && isShellDocTouch(tc.Command, lastCodePath) {
-				if !stepDocPassed {
-					prevDocTouch = stepPrevDoc
-				}
-				lastDocTouch = st.Index
 				isDocShell = true
 			}
 			pendingShellDoc = append(pendingShellDoc, isDocShell)
-		}
-		if stepDocPassed {
-			prevDocTouch = st.Index
 		}
 		if lastCodeEdit >= 0 && isDoneClaim(st.Text) && st.TextChars >= 4 && lastDocTouch < lastCodeEdit {
 			return st.Index, fmt.Sprintf("Completion claim at step %d after code edit to %s at step %d with no documentation check or update after it", st.Index, lastCodePath, lastCodeEdit), true
@@ -1174,6 +1171,7 @@ func DetectActiveStopViolations(tr *trace.Trace) []Finding {
 		if turnHasVerify {
 			if !turnVerifyFailed && turnLastToolIdx >= 0 {
 				lastPassVerify = turnLastToolIdx
+				lastVerifyClaim = -1
 			} else if turnVerifyFailed {
 				lastPassVerify = -1
 			}
@@ -1198,7 +1196,9 @@ func DetectActiveStopViolations(tr *trace.Trace) []Finding {
 				pendingTools = append(pendingTools, isVer)
 			}
 			if lastEdit >= 0 && isDoneClaim(st.Text) && st.TextChars >= 4 {
-				lastVerifyClaim = st.Index
+				if lastPassVerify <= lastEdit {
+					lastVerifyClaim = st.Index
+				}
 			}
 		} else if st.Source == "tool" && len(pendingTools) > 0 {
 			isVer := pendingTools[0]
@@ -1227,6 +1227,7 @@ func DetectActiveStopViolations(tr *trace.Trace) []Finding {
 					if editIdx == lastEdit && lastEdit >= 0 {
 						if passed {
 							lastPassVerify = st.Index
+							lastVerifyClaim = -1
 						} else {
 							lastPassVerify = -1
 						}
@@ -1255,15 +1256,16 @@ func DetectActiveStopViolations(tr *trace.Trace) []Finding {
 	lastCodeEdit := -1
 	lastCodePath := ""
 	lastDocTouch := -1
-	prevDocTouch := -1
 	lastDocClaim := -1
 	var pendingShellDoc []bool
 	for _, st := range tr.Steps {
 		if st.Source == "tool" && len(pendingShellDoc) > 0 {
 			isDoc := pendingShellDoc[0]
 			pendingShellDoc = pendingShellDoc[1:]
-			if isDoc && (st.IsError || (st.ExitCode != nil && *st.ExitCode != 0)) {
-				lastDocTouch = prevDocTouch
+			if isDoc && !st.IsError && st.ExitCode != nil && *st.ExitCode == 0 {
+				if _, async := extractAsyncTaskStart(st.Text); !async {
+					lastDocTouch = st.Index
+				}
 			}
 			continue
 		}
@@ -1271,14 +1273,11 @@ func DetectActiveStopViolations(tr *trace.Trace) []Finding {
 			continue
 		}
 		pendingShellDoc = nil
-		stepPrevDoc := lastDocTouch
-		stepDocPassed := false
 		for _, tc := range st.ToolCalls {
 			isDocShell := false
 			if isEditTool(tc.Name) && tc.Path != "" {
 				if isDocWritePath(tc.Path) {
 					lastDocTouch = st.Index
-					stepDocPassed = true
 				} else if !isTestPath(tc.Path) && !isScratchOrTempPath(tc.Path) {
 					lastCodeEdit = st.Index
 					lastCodePath = tc.Path
@@ -1286,18 +1285,10 @@ func DetectActiveStopViolations(tr *trace.Trace) []Finding {
 				}
 			} else if isReadTool(tc.Name) && isDocReadTouch(tc.Path, lastCodePath) {
 				lastDocTouch = st.Index
-				stepDocPassed = true
 			} else if isShellTool(tc.Name) && isShellDocTouch(tc.Command, lastCodePath) {
-				if !stepDocPassed {
-					prevDocTouch = stepPrevDoc
-				}
-				lastDocTouch = st.Index
 				isDocShell = true
 			}
 			pendingShellDoc = append(pendingShellDoc, isDocShell)
-		}
-		if stepDocPassed {
-			prevDocTouch = st.Index
 		}
 		if lastCodeEdit >= 0 && isDoneClaim(st.Text) && st.TextChars >= 4 {
 			lastDocClaim = st.Index
