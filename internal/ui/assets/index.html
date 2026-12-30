@@ -8,142 +8,242 @@
 :root{--bg:#0b0f14;--panel:#121821;--panel2:#0e131b;--border:#243040;--text:#e6edf3;--muted:#8b98a9;--red:#f85149;--amber:#e3b341;--green:#3fb950;--blue:#58a6ff;--purple:#bc8cff}
 *{box-sizing:border-box}
 html,body{margin:0;background:var(--bg);color:var(--text);font:13.5px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
-.topbar{position:sticky;top:0;z-index:20;background:rgba(11,15,20,.94);backdrop-filter:blur(8px);border-bottom:1px solid var(--border);padding:10px 18px;display:flex;gap:12px;align-items:center;flex-wrap:wrap}
-.brand{font-weight:800;font-size:15px;letter-spacing:-.01em;display:flex;align-items:center;gap:8px}
+.sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
+.topbar{position:sticky;top:0;z-index:20;background:rgba(11,15,20,.94);backdrop-filter:blur(8px);border-bottom:1px solid var(--border);padding:10px 18px;display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+h1.brand{margin:0;font-weight:800;font-size:15px;letter-spacing:-.01em;display:flex;align-items:center;gap:8px}
 .brand .dot{width:9px;height:9px;border-radius:50%;background:var(--blue)}
 select,input,button{background:var(--panel);color:var(--text);border:1px solid var(--border);border-radius:7px;padding:6px 10px;font:inherit}
-select{max-width:440px;min-width:260px}
-input[type=search]{min-width:180px}
+select{max-width:440px;min-width:220px}
+input[type=search]{min-width:170px}
 button{cursor:pointer}
-button:hover{border-color:var(--blue)}
+button:hover:not(:disabled){border-color:var(--blue)}
+button:disabled{opacity:.45;cursor:not-allowed}
 button.primary{background:#15304d;border-color:#2b5d94;color:#a5d6ff;font-weight:600}
-.pill{display:inline-flex;align-items:center;gap:5px;padding:3px 9px;border-radius:99px;font-size:11.5px;font-weight:700;text-transform:uppercase;border:1px solid transparent}
+.pill{display:inline-flex;align-items:center;gap:5px;padding:3px 9px;border-radius:99px;font-size:11.5px;font-weight:700;text-transform:uppercase;border:1px solid transparent;white-space:nowrap}
+.pill.neutral{background:#1a222d;color:#c9d1d9;border-color:#303d4f}
 .pill.pass,.pill.good{background:#0f2e19;color:#56d364;border-color:#1f6f37}
-.pill.fail,.pill.high,.pill.regressed{background:#3d0f0f;color:#ff7b72;border-color:#822626}
-.pill.medium,.pill.drifted{background:#362400;color:#e3b341;border-color:#7d5400}
+.pill.fail,.pill.high,.pill.regressed,.pill.invalid{background:#3d0f0f;color:#ff7b72;border-color:#822626}
+.pill.medium,.pill.drifted,.pill.unavailable{background:#362400;color:#e3b341;border-color:#7d5400}
 .pill.low{background:#0d274f;color:#79c0ff;border-color:#1f4f94}
 .wrap{max-width:1440px;margin:0 auto;padding:14px 18px 32px;display:grid;gap:12px}
-.card{background:var(--panel);border:1px solid var(--border);border-radius:10px;padding:12px 14px}
-.card h2{margin:0 0 8px;font-size:13.5px;font-weight:700;display:flex;justify-content:space-between;align-items:center}
-.kpis{display:grid;grid-template-columns:repeat(8,minmax(100px,1fr));gap:9px}
-@media(max-width:1100px){.kpis{grid-template-columns:repeat(4,1fr)}}
-.kpi{background:var(--panel2);border:1px solid var(--border);border-radius:8px;padding:9px 10px}
+.card{background:var(--panel);border:1px solid var(--border);border-radius:10px;padding:12px 14px;min-width:0}
+.card h2{margin:0 0 8px;font-size:13.5px;font-weight:700;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap}
+.banner{border:1px solid var(--amber);background:#251c08;color:#f2cc60;border-radius:8px;padding:9px 12px;font-size:12.5px}
+.banner.err{border-color:var(--red);background:#2a0f12;color:#ff9b96}
+.kpis{display:grid;grid-template-columns:repeat(8,minmax(0,1fr));gap:9px}
+@media(max-width:1100px){.kpis{grid-template-columns:repeat(4,minmax(0,1fr))}}
+@media(max-width:600px){
+  .topbar{padding:10px 12px;gap:8px}
+  select{min-width:0;max-width:100%;width:100%}
+  input[type=search]{min-width:0;width:100%}
+  #verifyBadge{margin-left:0!important}
+  .wrap{padding:10px 12px 24px}
+  .kpis{grid-template-columns:repeat(2,minmax(0,1fr));gap:7px}
+  .card h2{flex-direction:column;align-items:flex-start}
+}
+.kpi{background:var(--panel2);border:1px solid var(--border);border-radius:8px;padding:9px 10px;min-width:0}
 .kpi .lbl{font-size:10.5px;text-transform:uppercase;letter-spacing:.05em;color:var(--muted)}
-.kpi .val{font-size:20px;font-weight:800;margin-top:2px;font-variant-numeric:tabular-nums}
+.kpi .val{font-size:20px;font-weight:800;margin-top:2px;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
 .kpi .sub{font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.grid2{display:grid;grid-template-columns:1fr 1fr;gap:12px}
-@media(max-width:960px){.grid2{grid-template-columns:1fr}}
-.finding{border-left:3px solid var(--border);background:var(--panel2);border-radius:6px;padding:9px 11px;margin-bottom:8px}
+.grid2{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:12px}
+@media(max-width:960px){.grid2{grid-template-columns:minmax(0,1fr)}}
+.finding{border-left:3px solid var(--border);background:var(--panel2);border-radius:6px;padding:9px 11px;margin-bottom:8px;overflow-wrap:anywhere}
 .finding.high{border-color:var(--red)}
 .finding.medium{border-color:var(--amber)}
 .finding.low{border-color:var(--blue)}
 .finding.good{border-color:var(--green)}
-.finding .row{display:flex;justify-content:space-between;align-items:center;gap:8px}
+.finding .row{display:flex;justify-content:space-between;align-items:flex-start;gap:8px;flex-wrap:wrap}
 .finding .meta{font-size:11.5px;color:var(--muted);margin-top:3px}
 .finding .fix{font-size:12px;color:#8cc8ff;margin-top:3px}
 .muted{color:var(--muted)}
-svg{width:100%;height:auto;display:block}
-.legend{display:flex;gap:14px;font-size:11.5px;color:var(--muted);flex-wrap:wrap}
+.chart-wrap{overflow-x:auto}
+svg.timeline{width:100%;min-width:560px;height:auto;display:block}
+svg.timeline [tabindex]:focus{outline:2px solid #fff;outline-offset:2px}
+.legend{display:flex;gap:12px;font-size:11.5px;color:var(--muted);flex-wrap:wrap;align-items:center}
 .legend span{display:inline-flex;align-items:center;gap:5px}
-.sw{width:10px;height:10px;border-radius:2px;display:inline-block}
+.event-list{margin-top:8px;display:flex;gap:6px;flex-wrap:wrap;max-height:92px;overflow:auto}
+.evt-btn{padding:3px 8px;font-size:11px;border-radius:99px;background:var(--panel2)}
 .filters{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px}
 .fbtn{padding:4px 9px;font-size:11.5px;border-radius:99px;background:var(--panel2)}
 .fbtn.active{background:#15304d;border-color:#58a6ff;color:#e6edf3;font-weight:700}
 .steps{max-height:520px;overflow:auto;display:grid;gap:6px;padding-right:4px}
-.step{background:var(--panel2);border:1px solid var(--border);border-radius:7px;padding:8px 10px;transition:border-color .15s}
+.step{background:var(--panel2);border:1px solid var(--border);border-radius:7px;padding:8px 10px;transition:border-color .15s;min-width:0}
 .step.flash{border-color:var(--purple);box-shadow:0 0 0 1px var(--purple)}
 .step.err{border-left:3px solid var(--red)}
 .step.comp{border-left:3px solid var(--purple)}
 .step .hdr{display:flex;justify-content:space-between;font-size:11.5px;color:var(--muted);gap:8px;flex-wrap:wrap}
 .step pre{margin:5px 0 0;white-space:pre-wrap;word-break:break-word;font:11.8px/1.4 ui-monospace,SFMono-Regular,Menlo,monospace;color:#cdd6e0;max-height:220px;overflow:auto}
-table{width:100%;border-collapse:collapse;font-size:12px}
-th,td{padding:6px 8px;border-bottom:1px solid var(--border);text-align:left;font-variant-numeric:tabular-nums}
+.table-wrap{overflow-x:auto;-webkit-overflow-scrolling:touch}
+table{width:100%;border-collapse:collapse;font-size:12px;min-width:460px}
+th,td{padding:6px 8px;border-bottom:1px solid var(--border);text-align:left;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
 th{color:var(--muted);font-weight:600;font-size:11px;text-transform:uppercase}
-.bar{height:7px;background:#1e2937;border-radius:99px;overflow:hidden;min-width:60px}
+.bar{height:7px;background:#1e2937;border-radius:99px;overflow:hidden;min-width:56px}
 .bar>i{display:block;height:100%;background:var(--blue)}
-.toast{position:fixed;bottom:16px;right:16px;background:#15304d;border:1px solid var(--blue);color:#fff;padding:8px 12px;border-radius:8px;font-size:12.5px;display:none}
+.toast{position:fixed;bottom:16px;right:16px;background:#15304d;border:1px solid var(--blue);color:#fff;padding:8px 12px;border-radius:8px;font-size:12.5px;display:none;max-width:calc(100vw - 32px);z-index:50}
+.empty-state{color:var(--muted);padding:6px 0;display:flex;gap:10px;align-items:center;flex-wrap:wrap}
 </style>
 </head>
 <body>
 <header class="topbar">
-  <div class="brand"><span class="dot"></span>QAunxi Trace</div>
+  <h1 class="brand"><span class="dot" aria-hidden="true"></span>QAunxi Trace</h1>
+  <label for="sessionSel" class="sr-only">Select session</label>
   <select id="sessionSel" aria-label="Select session"></select>
+  <label for="provFilter" class="sr-only">Filter provider</label>
   <select id="provFilter" style="min-width:125px" aria-label="Filter provider">
     <option value="all">All providers</option>
     <option value="antigravity">Antigravity</option>
     <option value="codex">Codex</option>
     <option value="claude">Claude Code</option>
+    <option value="jsonl">Generic JSONL</option>
   </select>
   <label style="font-size:12px;color:var(--muted);display:flex;align-items:center;gap:5px"><input type="checkbox" id="showSub"> Subagents</label>
+  <label for="searchBox" class="sr-only">Search steps or detectors</label>
   <input type="search" id="searchBox" placeholder="Search steps or detectors...">
-  <span id="verifyBadge" class="pill pass" style="margin-left:auto">Playbook: —</span>
+  <button id="rescanBtn" type="button">Rescan</button>
+  <span id="verifyBadge" class="pill neutral" style="margin-left:auto">Playbook: —</span>
 </header>
 
 <main class="wrap">
+  <div id="statusBanner"></div>
   <section class="kpis" id="kpiStrip"></section>
 
   <section class="card">
     <h2>
-      <span>Context, Thinking &amp; Event Timeline (click any marker to jump to step)</span>
-      <span class="legend">
-        <span><i class="sw" style="background:#58a6ff"></i>Context tokens</span>
-        <span><i class="sw" style="background:#e3b341"></i>200k rot / Tool error</span>
-        <span><i class="sw" style="background:#bc8cff"></i>Compaction</span>
-        <span><i class="sw" style="background:#f85149"></i>Frustration</span>
-        <span><i class="sw" style="background:#3fb950"></i>Praise</span>
+      <span>Context &amp; Event Timeline</span>
+      <span class="legend" aria-label="Timeline legend">
+        <span><svg width="16" height="10" aria-hidden="true"><line x1="0" y1="5" x2="16" y2="5" stroke="#58a6ff" stroke-width="2.5"/></svg>Context</span>
+        <span><svg width="16" height="10" aria-hidden="true"><line x1="0" y1="5" x2="16" y2="5" stroke="#e3b341" stroke-width="1.5" stroke-dasharray="4 3"/></svg>200k threshold</span>
+        <span><svg width="10" height="14" aria-hidden="true"><line x1="5" y1="0" x2="5" y2="14" stroke="#bc8cff" stroke-width="2" stroke-dasharray="3 2"/></svg>Compaction</span>
+        <span><svg width="12" height="12" aria-hidden="true"><polygon points="6,1 11,11 1,11" fill="#e3b341" stroke="#0b0f14" stroke-width=".8"/><text x="6" y="10" text-anchor="middle" font-size="8" font-weight="700" fill="#0b0f14">!</text></svg>Tool error</span>
+        <span><svg width="12" height="12" aria-hidden="true"><path d="M2,2 L10,10 M10,2 L2,10" stroke="#f85149" stroke-width="2.2"/></svg>Frustration</span>
+        <span><svg width="12" height="12" aria-hidden="true"><polygon points="6,1 11,6 6,11 1,6" fill="#3fb950" stroke="#0b0f14" stroke-width=".8"/></svg>Praise</span>
       </span>
     </h2>
-    <div id="timelineBox"></div>
+    <div class="muted" style="font-size:11.5px;margin-bottom:6px">Click or press Enter on any marker (or use the event buttons below) to jump to that step.</div>
+    <div id="timelineBox"><div class="empty-state">Select a session to inspect context and events.</div></div>
+    <div class="event-list" id="eventList"></div>
   </section>
 
   <section class="grid2">
-    <div class="card"><h2><span>Failures &amp; Root Causes</span><span class="muted" id="failCount"></span></h2><div id="failBox"></div></div>
-    <div class="card"><h2><span>Keepers (What Works Well)</span><span class="muted" id="keepCount"></span></h2><div id="keepBox"></div></div>
+    <div class="card"><h2><span>Failures &amp; Root Causes</span><span class="muted" id="failCount"></span></h2><div id="failBox"><div class="muted">No session loaded.</div></div></div>
+    <div class="card"><h2><span>Keepers (What Works Well)</span><span class="muted" id="keepCount"></span></h2><div id="keepBox"><div class="muted">No session loaded.</div></div></div>
   </section>
 
   <section class="grid2">
     <div class="card">
-      <h2><span>Model &amp; Effort Comparison</span><span class="muted">all scanned sessions</span></h2>
-      <div id="compareBox"></div>
+      <h2><span>Model &amp; Effort Comparison</span><span class="muted" id="compareCov">loading…</span></h2>
+      <div id="compareBox"><div class="muted">Loading comparison…</div></div>
     </div>
     <div class="card">
       <h2><span>Playbook Regression &amp; Retention Board</span><span class="muted" id="pbCount"></span></h2>
-      <div id="pbBox"></div>
+      <div id="pbBox"><div class="muted">Loading playbook…</div></div>
     </div>
   </section>
 
   <section class="card">
     <h2><span>Forensic Step Stream</span><span class="muted" id="stepCount"></span></h2>
     <div class="filters" id="stepFilters"></div>
-    <div class="steps" id="stepBox"></div>
+    <div class="steps" id="stepBox"><div class="muted">No session loaded.</div></div>
+    <div id="stepPager" style="margin-top:8px;display:flex;gap:8px;flex-wrap:wrap"></div>
   </section>
 </main>
-<div class="toast" id="toast"></div>
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
 
 <script>
-let SESSIONS = [], CUR = null, PLAYBOOK = {cases:[]}, COMPARE = null, STEP_FILTER = 'all';
+let SESSIONS = [], SESSIONS_ERR = '', CUR = null, PLAYBOOK = {cases:[]}, PLAYBOOK_ERR = '', COMPARE = null, COMPARE_ERR = '';
+let STEP_FILTER = 'all', STEP_LIMIT = 250, LOAD_CTRL = null, REQ_SEQ = 0, LOADING = false;
+let FINDING_MAP = Object.create(null);
+
 const $ = id => document.getElementById(id);
-const esc = s => String(s??'').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const esc = s => String(s??'').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const fmtK = n => n>=1e6?(n/1e6).toFixed(2)+'M':n>=1e3?(n/1e3).toFixed(1)+'k':String(n||0);
-function toast(msg){const t=$('toast');t.textContent=msg;t.style.display='block';clearTimeout(t._tm);t._tm=setTimeout(()=>t.style.display='none',2200);}
+
+function toast(msg){
+  const t=$('toast');
+  if(!t) return;
+  t.textContent=msg;
+  t.style.display='block';
+  clearTimeout(t._tm);
+  t._tm=setTimeout(()=>{t.style.display='none';},2800);
+}
+
+function setBanner(html, isErr){
+  const b=$('statusBanner');
+  if(!b) return;
+  b.innerHTML = html ? `<div class="banner ${isErr?'err':''}">${html}</div>` : '';
+}
 
 async function api(url, opts){
   const r = await fetch(url, opts);
-  const d = await r.json();
-  if(!r.ok) throw new Error(d.error || ('HTTP '+r.status));
+  let d = null;
+  try { d = await r.json(); } catch { d = {}; }
+  if(!r.ok) throw new Error((d && d.error) || ('HTTP '+r.status));
   return d;
 }
 
+function clearSessionView(msg){
+  CUR = null;
+  FINDING_MAP = Object.create(null);
+  $('kpiStrip').innerHTML = '';
+  $('timelineBox').innerHTML = `<div class="empty-state">${esc(msg||'No session selected.')}</div>`;
+  $('eventList').innerHTML = '';
+  $('failCount').textContent = '';
+  $('keepCount').textContent = '';
+  $('failBox').innerHTML = `<div class="muted">${esc(msg||'No session loaded.')}</div>`;
+  $('keepBox').innerHTML = `<div class="muted">${esc(msg||'No session loaded.')}</div>`;
+  $('stepCount').textContent = '';
+  $('stepFilters').innerHTML = '';
+  $('stepBox').innerHTML = `<div class="muted">${esc(msg||'No session loaded.')}</div>`;
+  $('stepPager').innerHTML = '';
+  const vb = $('verifyBadge');
+  vb.className = 'pill neutral';
+  vb.textContent = 'Playbook: —';
+}
+
+function setPinButtonsDisabled(disabled){
+  document.querySelectorAll('[data-pin-id]').forEach(btn => { btn.disabled = disabled; });
+}
+
 async function init(){
-  const [sRes, cRes, pRes] = await Promise.all([
+  setBanner('');
+  const [sRes, cRes, pRes] = await Promise.allSettled([
     api('/api/sessions'), api('/api/compare'), api('/api/playbook')
   ]);
-  SESSIONS = sRes.sessions || [];
-  COMPARE = cRes;
-  PLAYBOOK = pRes;
+  if(sRes.status === 'fulfilled'){
+    SESSIONS = sRes.value.sessions || [];
+    SESSIONS_ERR = '';
+  } else {
+    SESSIONS = [];
+    SESSIONS_ERR = sRes.reason ? sRes.reason.message : 'Could not scan sessions';
+  }
+  if(cRes.status === 'fulfilled'){
+    COMPARE = cRes.value;
+    COMPARE_ERR = '';
+  } else {
+    COMPARE = null;
+    COMPARE_ERR = cRes.reason ? cRes.reason.message : 'Could not load model comparison';
+  }
+  if(pRes.status === 'fulfilled'){
+    PLAYBOOK = pRes.value;
+    PLAYBOOK_ERR = '';
+  } else {
+    PLAYBOOK = {cases:[]};
+    PLAYBOOK_ERR = pRes.reason ? pRes.reason.message : 'Could not load playbook';
+  }
   renderCompare();
+  renderPlaybook(null);
   populateSessions();
-  if($('sessionSel').value) await loadSession($('sessionSel').value);
+  if($('sessionSel').value){
+    await loadSession($('sessionSel').value);
+  } else if(SESSIONS_ERR){
+    setBanner(`Failed to scan transcript directory: ${esc(SESSIONS_ERR)}. Confirm the directory passed to <code>--dir</code> exists, then click Rescan.`, true);
+    clearSessionView('Transcript directory unavailable.');
+  } else if(SESSIONS.length === 0){
+    setBanner('No transcripts found. Run <code>qaunxi trace ui --dir /path/to/transcripts</code> or click Rescan after adding traces.', false);
+    clearSessionView('No sessions discovered.');
+  } else {
+    clearSessionView('No sessions match the current provider/subagent filter.');
+  }
 }
 
 function populateSessions(){
@@ -151,28 +251,98 @@ function populateSessions(){
   const sub = $('showSub').checked;
   const sel = $('sessionSel');
   const prev = sel.value;
-  const filtered = SESSIONS.filter(s => (prov==='all'||s.provider===prov) && (sub||!s.is_subagent));
-  sel.innerHTML = filtered.map(s => `<option value="${esc(s.id)}">[${esc(s.provider)}] ${s.grade||'?'} ${s.health_score||0} · ${esc(s.id.slice(0,8))} · ${esc((s.title||'').slice(0,48))}</option>`).join('');
+  const filtered = SESSIONS.filter(s => {
+    const provOK = prov==='all' || s.provider===prov;
+    const isSub = s.is_subagent === true;
+    return provOK && (sub || !isSub);
+  });
+  if(!filtered.length){
+    sel.innerHTML = '<option value="">No matching sessions</option>';
+    sel.value = '';
+    return;
+  }
+  sel.innerHTML = filtered.map(s => {
+    const st = s.status==='unprocessed' ? 'not scanned' : (s.status==='error' ? 'ERR' : `${s.grade||'—'} ${s.health_score||0}`);
+    return `<option value="${esc(s.id)}">[${esc(s.provider)}] ${esc(st)} · ${esc(s.id.slice(0,8))} · ${esc((s.title||'').slice(0,48))}</option>`;
+  }).join('');
   if(filtered.some(s=>s.id===prev)) sel.value = prev;
-  else if(filtered.length) sel.value = filtered[0].id;
+  else sel.value = filtered[0].id;
 }
 
-async function loadSession(id){
-  CUR = await api('/api/analyze?id=' + encodeURIComponent(id));
-  renderAll();
+async function loadSession(id, extraQuery){
+  if(LOAD_CTRL){ LOAD_CTRL.abort(); LOAD_CTRL = null; }
+  const seq = ++REQ_SEQ;
+  if(!id){
+    LOADING = false;
+    clearSessionView('No session selected.');
+    return;
+  }
+  const ctrl = new AbortController();
+  LOAD_CTRL = ctrl;
+  LOADING = true;
+  setPinButtonsDisabled(true);
+  STEP_LIMIT = 250;
+  try {
+    const url = '/api/analyze?id=' + encodeURIComponent(id) + (extraQuery ? '&'+extraQuery : '');
+    const data = await api(url, {signal: ctrl.signal});
+    if(seq !== REQ_SEQ) return;
+    CUR = data;
+    LOADING = false;
+    setBanner('');
+    renderAll();
+  } catch (e) {
+    if(e && e.name === 'AbortError') return;
+    if(seq !== REQ_SEQ) return;
+    LOADING = false;
+    clearSessionView('Failed to load session: ' + (e ? e.message : 'unknown error'));
+    setBanner(`Failed to load session <code>${esc(id)}</code>: ${esc(e ? e.message : 'unknown error')}`, true);
+  }
 }
 
 function renderAll(){
   if(!CUR) return;
   const r = CUR.report, m = r.metrics, vr = CUR.verify;
   const vb = $('verifyBadge');
-  if((PLAYBOOK.cases||[]).length === 0){ vb.className='pill low'; vb.textContent='Playbook: empty'; }
-  else if(vr.clean){ vb.className='pill pass'; vb.textContent=`Playbook: PASS (${vr.passed})`; }
-  else { vb.className='pill fail'; vb.textContent=`Playbook: ${vr.regressed} regressed · ${vr.drifted} drifted`; }
+  if(CUR.verify_unavailable || PLAYBOOK_ERR){
+    vb.className = 'pill unavailable';
+    vb.textContent = 'Verification unavailable';
+  } else if(r.status === 'INVALID' || r.status === 'INSUFFICIENT_DATA'){
+    vb.className = 'pill invalid';
+    vb.textContent = r.status === 'INVALID' ? 'INVALID trace' : 'Insufficient data';
+  } else if((CUR.playbook_cases ?? (PLAYBOOK.cases||[]).length) === 0){
+    vb.className = 'pill neutral';
+    vb.textContent = 'Playbook: empty';
+  } else if(!vr || ((vr.evaluated_cases||0) === 0 && (vr.invalid||0) === 0)){
+    vb.className = 'pill unavailable';
+    vb.textContent = 'Verification unavailable';
+  } else if(vr.invalid > 0){
+    vb.className = 'pill invalid';
+    vb.textContent = `Playbook: ${vr.invalid} invalid`;
+  } else if(vr.clean){
+    vb.className = 'pill pass';
+    vb.textContent = `Playbook: PASS (${vr.passed})`;
+  } else {
+    vb.className = 'pill fail';
+    vb.textContent = `Playbook: ${vr.regressed} regressed · ${vr.drifted} drifted`;
+  }
 
-  const hCol = r.health_score>=80?'#3fb950':r.health_score>=60?'#e3b341':'#f85149';
+  const warnings = [];
+  if(r.status && r.status !== 'VALID'){
+    warnings.push(`<strong>${esc(r.status)}:</strong> ${esc(r.status_reason || 'Trace has insufficient usable data.')}`);
+  }
+  if((r.parse_warnings||0) > 0){
+    warnings.push(`${r.parse_warnings} malformed line(s) skipped during parsing.`);
+  }
+  if(CUR.verify_unavailable){
+    warnings.push(`Playbook verification unavailable: ${esc(CUR.verify_error || 'could not load playbook')}`);
+  }
+  setBanner(warnings.join(' · '), r.status === 'INVALID' || CUR.verify_unavailable);
+
+  const isInvalid = r.status && r.status !== 'VALID';
+  const hCol = isInvalid?'#ff7b72':r.health_score>=80?'#3fb950':r.health_score>=60?'#e3b341':'#f85149';
+  const hVal = isInvalid ? (r.status==='INVALID'?'INVALID':'NO DATA') : `${r.health_score} (${r.grade})`;
   $('kpiStrip').innerHTML = [
-    ['Health', `${r.health_score} (${r.grade})`, `${(r.failures||[]).length}F · ${(r.keepers||[]).length}K`, hCol],
+    ['Health', hVal, `${(r.failures||[]).length}F · ${(r.keepers||[]).length}K`, hCol],
     ['Model', (r.primary_model||'unknown').replace('gemini-',''), `${r.provider} · ${r.model_switches} sw`, '#a5d6ff'],
     ['Peak Context', fmtK(m.max_context_tokens), `${m.total_steps} steps / ${m.user_turns} turns`, m.max_context_tokens>=200000?'#e3b341':'#e6edf3'],
     ['Compactions', String(m.compaction_count), m.compaction_count?'history dropped':'none', m.compaction_count?'#f85149':'#3fb950'],
@@ -180,7 +350,7 @@ function renderAll(){
     ['Cache Hit', (m.cache_hit_ratio*100).toFixed(1)+'%', `avg out ${m.avg_output_tokens} tok`, m.cache_hit_ratio<0.6?'#e3b341':'#3fb950'],
     ['Tools / Err', `${m.tool_call_count} / ${m.tool_error_count}`, `${m.duplicate_reads} dup reads`, m.tool_error_count>2?'#f85149':'#e6edf3'],
     ['Signals', `${m.frustration_turns} fr / ${m.praise_turns} pr`, `${m.subagent_calls} subagents`, m.frustration_turns?'#f85149':'#3fb950'],
-  ].map(([l,v,s,c])=>`<div class="kpi"><div class="lbl">${esc(l)}</div><div class="val" style="color:${c};font-size:${v.length>12?'13px':'20px'};white-space:nowrap;overflow:hidden;text-overflow:ellipsis" title="${esc(v)}">${esc(v)}</div><div class="sub">${esc(s)}</div></div>`).join('');
+  ].map(([l,v,s,c])=>`<div class="kpi"><div class="lbl">${esc(l)}</div><div class="val" style="color:${c};font-size:${v.length>12?'13px':'18px'}" title="${esc(v)}">${esc(v)}</div><div class="sub">${esc(s)}</div></div>`).join('');
 
   renderTimeline(r);
   renderFindings(r);
@@ -191,30 +361,57 @@ function renderAll(){
 
 function renderTimeline(r){
   const tl = r.timeline || [];
-  if(!tl.length){ $('timelineBox').innerHTML='<div class="muted">No token telemetry in this trace.</div>'; return; }
-  const W=1360,H=200,P=44, maxC=Math.max(220000,...tl.map(p=>p.context_tokens||0));
-  const x = i => P + (i/Math.max(1,tl.length-1))*(W-P*2);
+  if(!tl.length){
+    $('timelineBox').innerHTML='<div class="muted">No token telemetry in this trace.</div>';
+    $('eventList').innerHTML='';
+    return;
+  }
+  let maxC = 220000;
+  for(let i=0; i<tl.length; i++){
+    const v = tl[i].context_tokens || 0;
+    if(v > maxC) maxC = v;
+  }
+  const W=1360,H=200,P=44;
+  const denom = Math.max(1, tl.length-1);
+  const x = i => P + (i/denom)*(W-P*2);
   const y = v => H-P - (v/maxC)*(H-P*2);
-  let lastCtx = 0;
+
+  // Downsample curve points to <=400 for fast rendering on huge traces.
+  const stride = Math.max(1, Math.ceil(tl.length/400));
   const curvePts = [];
-  let marks='';
-  tl.forEach((p,i)=>{
-    if(p.context_tokens>0){
+  let lastCtx = 0, marks = '';
+  const events = [];
+  for(let i=0; i<tl.length; i++){
+    const p = tl[i];
+    if(p.context_tokens > 0){
       lastCtx = p.context_tokens;
-      curvePts.push([x(i), y(p.context_tokens)]);
+      if(i % stride === 0 || i === tl.length-1){
+        curvePts.push([x(i), y(p.context_tokens)]);
+      }
     }
-    const cx=x(i).toFixed(1), cy=y(lastCtx).toFixed(1);
-    if(p.is_compaction) marks+=`<line x1="${cx}" y1="${P}" x2="${cx}" y2="${H-P}" stroke="#bc8cff" stroke-dasharray="4 3" stroke-width="1.8" style="cursor:pointer" onclick="jumpStep(${p.step_index})"><title>Compaction @ step ${p.step_index}</title></line>`;
-    if(p.is_frustration) marks+=`<circle cx="${cx}" cy="${cy}" r="5.5" fill="#f85149" stroke="#0b0f14" stroke-width="1.2" style="cursor:pointer" onclick="jumpStep(${p.step_index})"><title>Frustration @ step ${p.step_index}</title></circle>`;
-    else if(p.is_praise) marks+=`<circle cx="${cx}" cy="${cy}" r="4.5" fill="#3fb950" style="cursor:pointer" onclick="jumpStep(${p.step_index})"><title>Praise @ step ${p.step_index}</title></circle>`;
-    else if(p.is_error) marks+=`<circle cx="${cx}" cy="${cy}" r="3.8" fill="#e3b341" style="cursor:pointer" onclick="jumpStep(${p.step_index})"><title>Tool error @ step ${p.step_index}</title></circle>`;
-  });
+    const cx = x(i), cy = y(lastCtx);
+    const cxs = cx.toFixed(1), cys = cy.toFixed(1);
+    if(p.is_compaction){
+      marks += `<g role="button" tabindex="0" data-jump-step="${p.step_index}" aria-label="Compaction at step ${p.step_index}" style="cursor:pointer"><line x1="${cxs}" y1="${P}" x2="${cxs}" y2="${H-P}" stroke="transparent" stroke-width="14"/><line x1="${cxs}" y1="${P}" x2="${cxs}" y2="${H-P}" stroke="#bc8cff" stroke-dasharray="4 3" stroke-width="2"/><title>Compaction @ step ${p.step_index}</title></g>`;
+      events.push(['COMP', p.step_index]);
+    }
+    if(p.is_frustration){
+      marks += `<g role="button" tabindex="0" data-jump-step="${p.step_index}" aria-label="Frustration at step ${p.step_index}" style="cursor:pointer"><circle cx="${cxs}" cy="${cys}" r="11" fill="transparent"/><path d="M${(cx-5).toFixed(1)},${(cy-5).toFixed(1)} L${(cx+5).toFixed(1)},${(cy+5).toFixed(1)} M${(cx+5).toFixed(1)},${(cy-5).toFixed(1)} L${(cx-5).toFixed(1)},${(cy+5).toFixed(1)}" stroke="#f85149" stroke-width="2.4"/><title>Frustration @ step ${p.step_index}</title></g>`;
+      events.push(['FRUST', p.step_index]);
+    } else if(p.is_praise){
+      marks += `<g role="button" tabindex="0" data-jump-step="${p.step_index}" aria-label="Praise at step ${p.step_index}" style="cursor:pointer"><circle cx="${cxs}" cy="${cys}" r="11" fill="transparent"/><polygon points="${cxs},${(cy-6).toFixed(1)} ${(cx+6).toFixed(1)},${cys} ${cxs},${(cy+6).toFixed(1)} ${(cx-6).toFixed(1)},${cys}" fill="#3fb950" stroke="#0b0f14" stroke-width="1"/><title>Praise @ step ${p.step_index}</title></g>`;
+      events.push(['PRAISE', p.step_index]);
+    } else if(p.is_error){
+      marks += `<g role="button" tabindex="0" data-jump-step="${p.step_index}" aria-label="Tool error at step ${p.step_index}" style="cursor:pointer"><circle cx="${cxs}" cy="${cys}" r="11" fill="transparent"/><polygon points="${cxs},${(cy-6).toFixed(1)} ${(cx+6).toFixed(1)},${(cy+5).toFixed(1)} ${(cx-6).toFixed(1)},${(cy+5).toFixed(1)}" fill="#e3b341" stroke="#0b0f14" stroke-width="1"/><text x="${cxs}" y="${(cy+4).toFixed(1)}" text-anchor="middle" font-size="8" font-weight="700" fill="#0b0f14">!</text><title>Tool error @ step ${p.step_index}</title></g>`;
+      events.push(['ERR', p.step_index]);
+    }
+  }
   const line = curvePts.map(([px,py])=>px.toFixed(1)+','+py.toFixed(1)).join(' ');
   const area = curvePts.length ? `${curvePts[0][0].toFixed(1)},${H-P} ${line} ${curvePts[curvePts.length-1][0].toFixed(1)},${H-P}` : '';
   const y200 = y(200000);
-  $('timelineBox').innerHTML = `<svg viewBox="0 0 ${W} ${H}">
+  $('timelineBox').innerHTML = `<div class="chart-wrap"><svg class="timeline" viewBox="0 0 ${W} ${H}" role="img" aria-label="Context token timeline">
     <rect width="${W}" height="${H}" rx="8" fill="#0e131b"/>
-    <line x1="${P}" y1="${y200}" x2="${W-P}" y2="${y200}" stroke="#e3b341" stroke-dasharray="5 4" stroke-width="1"/>
+    <line x1="${P}" y1="${y200}" x2="${W-P}" y2="${y200}" stroke="#e3b341" stroke-dasharray="5 4" stroke-width="1.2"/>
     <text x="${W-P-4}" y="${y200-5}" text-anchor="end" fill="#e3b341" font-size="11">200k rot zone</text>
     ${area?`<polygon points="${area}" fill="#58a6ff" fill-opacity="0.12"/>`:''}
     ${line?`<polyline points="${line}" fill="none" stroke="#58a6ff" stroke-width="2.2"/>`:''}
@@ -223,42 +420,65 @@ function renderTimeline(r){
     <text x="${W-P}" y="${H-12}" text-anchor="end" fill="#8b98a9" font-size="11">step ${tl[tl.length-1].step_index}</text>
     <text x="${P-6}" y="${P+4}" text-anchor="end" fill="#8b98a9" font-size="11">${fmtK(maxC)}</text>
     <text x="${P-6}" y="${H-P+4}" text-anchor="end" fill="#8b98a9" font-size="11">0</text>
-  </svg>`;
+  </svg></div>`;
+  $('eventList').innerHTML = events.slice(0,80).map(([kind, idx]) =>
+    `<button type="button" class="evt-btn" data-jump-step="${idx}">${esc(kind)} #${idx}</button>`
+  ).join('') + (events.length > 80 ? `<span class="muted" style="font-size:11px">+${events.length-80} more events</span>` : '');
 }
 
 function renderFindings(r){
   const q = ($('searchBox').value||'').toLowerCase();
-  const fs = (r.failures||[]).filter(f=>!q||JSON.stringify(f).toLowerCase().includes(q));
-  const ks = (r.keepers||[]).filter(k=>!q||JSON.stringify(k).toLowerCase().includes(q));
+  FINDING_MAP = Object.create(null);
+  const fs = (r.failures||[]).filter(f=>!q||(`${f.id} ${f.title} ${f.evidence} ${f.mechanism} ${f.suggested_fix}`).toLowerCase().includes(q));
+  const ks = (r.keepers||[]).filter(k=>!q||(`${k.id} ${k.title} ${k.evidence} ${k.mechanism}`).toLowerCase().includes(q));
   $('failCount').textContent = `${fs.length} shown`;
   $('keepCount').textContent = `${ks.length} shown`;
-  $('failBox').innerHTML = fs.map(f=>`<div class="finding ${f.severity}">
-    <div class="row">
-      <div><span class="pill ${f.severity}">${esc(f.severity)}</span> <strong>${esc(f.title)}</strong></div>
-      <div style="display:flex;gap:5px">
-        <button onclick="jumpStep(${f.step_index})">step ${f.step_index}</button>
-        <button class="primary" onclick='pinCase(${JSON.stringify({id:f.id,kind:"failure",title:f.title,detector_id:f.id,origin_session:r.session_id,origin_step:f.step_index,root_cause:f.mechanism,mechanism_fix:f.suggested_fix})})'>Pin</button>
+  $('failBox').innerHTML = fs.map(f=>{
+    const key = 'f:'+f.id;
+    FINDING_MAP[key] = {id:f.id,kind:'failure',title:f.title,detector_id:f.id,origin_session:CUR.session_key||r.session_id,origin_step:f.step_index,root_cause:f.mechanism,mechanism_fix:f.suggested_fix};
+    return `<div class="finding ${esc(f.severity)}">
+      <div class="row">
+        <div><span class="pill ${esc(f.severity)}">${esc(f.severity)}</span> <strong>${esc(f.title)}</strong></div>
+        <div style="display:flex;gap:5px">
+          <button type="button" data-jump-step="${f.step_index}">step ${f.step_index}</button>
+          <button type="button" class="primary" data-pin-id="${esc(key)}" ${LOADING?'disabled':''}>Pin</button>
+        </div>
       </div>
-    </div>
-    <div style="margin-top:4px">${esc(f.evidence)}</div>
-    <div class="meta">Why: ${esc(f.mechanism)}</div>
-    <div class="fix">Fix: ${esc(f.suggested_fix)}</div>
-  </div>`).join('') || '<div class="muted">No failures matched.</div>';
+      <div style="margin-top:4px">${esc(f.evidence)}</div>
+      <div class="meta">Why: ${esc(f.mechanism)}</div>
+      <div class="fix">Fix: ${esc(f.suggested_fix)}</div>
+    </div>`;
+  }).join('') || '<div class="muted">No failures matched.</div>';
 
-  $('keepBox').innerHTML = ks.map(k=>`<div class="finding good">
-    <div class="row">
-      <div><span class="pill good">KEEP</span> <strong>${esc(k.title)}</strong></div>
-      <button class="primary" onclick='pinCase(${JSON.stringify({id:"keep-"+k.id,kind:"keeper",title:k.title,detector_id:k.id,origin_session:r.session_id,root_cause:k.mechanism})})'>Pin</button>
-    </div>
-    <div style="margin-top:4px">${esc(k.evidence)}</div>
-    <div class="meta">Why: ${esc(k.mechanism)}</div>
-  </div>`).join('') || '<div class="muted">No keepers matched.</div>';
+  $('keepBox').innerHTML = ks.map(k=>{
+    const key = 'k:'+k.id;
+    FINDING_MAP[key] = {id:'keep-'+k.id,kind:'keeper',title:k.title,detector_id:k.id,origin_session:CUR.session_key||r.session_id,root_cause:k.mechanism};
+    return `<div class="finding good">
+      <div class="row">
+        <div><span class="pill good">KEEP</span> <strong>${esc(k.title)}</strong></div>
+        <button type="button" class="primary" data-pin-id="${esc(key)}" ${LOADING?'disabled':''}>Pin</button>
+      </div>
+      <div style="margin-top:4px">${esc(k.evidence)}</div>
+      <div class="meta">Why: ${esc(k.mechanism)}</div>
+    </div>`;
+  }).join('') || '<div class="muted">No keepers matched.</div>';
 }
 
 function renderCompare(){
+  if(COMPARE_ERR){
+    $('compareCov').textContent = 'unavailable';
+    $('compareBox').innerHTML = `<div class="muted">Comparison unavailable: ${esc(COMPARE_ERR)}</div>`;
+    return;
+  }
+  const cov = COMPARE && COMPARE.coverage;
+  if(cov){
+    $('compareCov').textContent = `${cov.evaluated}/${cov.total_discovered} evaluated` + (cov.skipped?` · ${cov.skipped} skipped`:'') + (cov.failed?` · ${cov.failed} failed`:'');
+  } else {
+    $('compareCov').textContent = 'scanned sessions';
+  }
   const ms = (COMPARE&&COMPARE.models)||[];
-  if(!ms.length){ $('compareBox').innerHTML='<div class="muted">No models found.</div>'; return; }
-  $('compareBox').innerHTML = `<table><thead><tr><th>Model</th><th>Sess</th><th>Steps</th><th>Health</th><th>Cache</th><th>Think%</th><th>Comp</th><th>Frust</th></tr></thead><tbody>` +
+  if(!ms.length){ $('compareBox').innerHTML='<div class="muted">No valid model sessions found.</div>'; return; }
+  $('compareBox').innerHTML = `<div class="table-wrap"><table><thead><tr><th>Model</th><th>Sess</th><th>Steps</th><th>Health</th><th>Cache</th><th>Think%</th><th>Comp</th><th>Frust</th></tr></thead><tbody>` +
     ms.slice(0,10).map(m=>`<tr>
       <td><code>${esc(m.model)}</code></td>
       <td>${m.sessions}</td>
@@ -268,53 +488,67 @@ function renderCompare(){
       <td>${(m.avg_thinking_coverage*100).toFixed(0)}%</td>
       <td>${m.total_compactions}</td>
       <td>${m.total_frustrations}</td>
-    </tr>`).join('') + `</tbody></table>` +
+    </tr>`).join('') + `</tbody></table></div>` +
     ((COMPARE.recommendations||[]).length?`<div class="muted" style="margin-top:8px;font-size:11.5px">${COMPARE.recommendations.map(x=>'• '+esc(x)).join('<br>')}</div>`:'');
 }
 
 function renderPlaybook(vr){
+  if(PLAYBOOK_ERR){
+    $('pbCount').textContent = 'unavailable';
+    $('pbBox').innerHTML = `<div class="muted">Playbook unavailable: ${esc(PLAYBOOK_ERR)}</div>`;
+    return;
+  }
   const cases = (PLAYBOOK&&PLAYBOOK.cases)||[];
   $('pbCount').textContent = `${cases.length} pinned`;
   if(!cases.length){ $('pbBox').innerHTML='<div class="muted">Click "Pin" on any Failure or Keeper above to guard against regressions and drift.</div>'; return; }
-  const resMap = {};
-  (vr&&vr.results||[]).forEach(x=>resMap[x.case_id]=x);
-  $('pbBox').innerHTML = `<table><thead><tr><th>Case</th><th>Kind</th><th>Status</th><th></th></tr></thead><tbody>` +
+  const resMap = Object.create(null);
+  (vr&&vr.results||[]).forEach(x=>{ resMap[x.case_id]=x; });
+  $('pbBox').innerHTML = `<div class="table-wrap"><table><thead><tr><th>Case</th><th>Kind</th><th>Status</th><th></th></tr></thead><tbody>` +
     cases.map(c=>{
       const rs = resMap[c.id];
-      const st = rs ? rs.status : '—';
-      const cls = st==='PASS'?'pass':st==='REGRESSED'?'regressed':st==='DRIFTED'?'drifted':'low';
+      const st = rs ? rs.status : (CUR && CUR.verify_unavailable ? 'UNAVAILABLE' : '—');
+      const cls = st==='PASS'?'pass':st==='REGRESSED'?'regressed':st==='DRIFTED'?'drifted':st==='INVALID'||st==='INSUFFICIENT_DATA'?'invalid':st==='UNAVAILABLE'?'unavailable':'neutral';
       return `<tr>
         <td><strong>${esc(c.id)}</strong><div class="muted" style="font-size:11px">${esc(rs?rs.reason:c.title)}</div></td>
         <td>${esc(c.kind)}</td>
         <td><span class="pill ${cls}">${esc(st)}</span></td>
-        <td><button onclick="unpinCase('${esc(c.id)}')">Remove</button></td>
+        <td><button type="button" data-unpin-id="${esc(c.id)}">Remove</button></td>
       </tr>`;
-    }).join('') + `</tbody></table>`;
+    }).join('') + `</tbody></table></div>`;
 }
 
 function renderStepFilters(){
   const defs = [['all','All'],['user','User'],['error','Tool Errors'],['compaction','Compactions'],['zerothink','Zero-Thinking'],['tools','Tool Calls']];
-  $('stepFilters').innerHTML = defs.map(([k,l])=>`<button class="fbtn ${STEP_FILTER===k?'active':''}" onclick="STEP_FILTER='${k}';renderStepFilters();renderSteps()">${l}</button>`).join('');
+  $('stepFilters').innerHTML = defs.map(([k,l])=>`<button type="button" class="fbtn ${STEP_FILTER===k?'active':''}" data-filter="${k}">${l}</button>`).join('');
+}
+
+function matchesStep(s, q){
+  if(STEP_FILTER==='user' && s.source!=='user') return false;
+  if(STEP_FILTER==='error' && !s.is_error) return false;
+  if(STEP_FILTER==='compaction' && !(s.is_compaction || s.is_checkpoint)) return false;
+  if(STEP_FILTER==='zerothink' && !(s.source==='assistant' && !s.thinking_chars)) return false;
+  if(STEP_FILTER==='tools' && !(s.tool_calls&&s.tool_calls.length)) return false;
+  if(q){
+    const hay = (`#${s.index} ${s.source} ${s.model||''} ${s.text||''} ${s.thinking||''} ${(s.tool_calls||[]).map(t=>t.name+' '+(t.path||'')+' '+(t.command||'')).join(' ')}`).toLowerCase();
+    if(!hay.includes(q)) return false;
+  }
+  return true;
 }
 
 function renderSteps(){
   if(!CUR) return;
   const q = ($('searchBox').value||'').toLowerCase();
-  const steps = (CUR.steps||[]).filter(s=>{
-    if(STEP_FILTER==='user' && s.source!=='user') return false;
-    if(STEP_FILTER==='error' && !s.is_error) return false;
-    if(STEP_FILTER==='compaction' && !s.is_checkpoint) return false;
-    if(STEP_FILTER==='zerothink' && !(s.source==='assistant' && !s.thinking_chars)) return false;
-    if(STEP_FILTER==='tools' && !(s.tool_calls&&s.tool_calls.length)) return false;
-    if(q && !JSON.stringify(s).toLowerCase().includes(q)) return false;
-    return true;
-  });
-  $('stepCount').textContent = `${steps.length} of ${(CUR.steps||[]).length} loaded steps`;
-  $('stepBox').innerHTML = steps.slice(0,250).map(s=>{
+  const loaded = CUR.steps || [];
+  const total = CUR.total_steps ?? loaded.length;
+  const matched = loaded.filter(s => matchesStep(s, q));
+  const shown = matched.slice(0, STEP_LIMIT);
+  $('stepCount').textContent = `${shown.length} visible · ${matched.length} matched · ${loaded.length} loaded · ${total} total`;
+  $('stepBox').innerHTML = shown.map(s=>{
     const tools = (s.tool_calls||[]).map(t=>t.name+(t.path?' '+t.path:t.command?' '+t.command.slice(0,60):'')).join(' · ');
-    return `<div class="step ${s.is_error?'err':''} ${s.is_checkpoint?'comp':''}" id="step-${s.index}">
+    const isComp = s.is_compaction || s.is_checkpoint;
+    return `<div class="step ${s.is_error?'err':''} ${isComp?'comp':''}" id="step-${s.index}">
       <div class="hdr">
-        <span><strong>#${s.index}</strong> ${esc(s.source)} ${s.model?`<code>${esc(s.model)}</code>`:''} ${s.is_error?'<span class="pill high">ERR</span>':''} ${s.is_checkpoint?'<span class="pill medium">COMPACT</span>':''}</span>
+        <span><strong>#${s.index}</strong> ${esc(s.source)} ${s.model?`<code>${esc(s.model)}</code>`:''} ${s.is_error?'<span class="pill high">ERR</span>':''} ${isComp?`<span class="pill medium">COMPACT${s.compaction_kind==='inferred'?' (inferred)':''}</span>`:''}</span>
         <span>ctx ${fmtK(s.context_tokens)} · out ${s.output_tokens||0} · think ${s.thinking_chars||0}ch</span>
       </div>
       ${tools?`<div class="muted" style="font-size:11.5px;margin-top:2px">tools: ${esc(tools)}</div>`:''}
@@ -322,34 +556,110 @@ function renderSteps(){
       ${s.text?`<pre>${esc(s.text)}</pre>`:''}
     </div>`;
   }).join('') || '<div class="muted">No steps match this filter.</div>';
+
+  const pager = [];
+  if(matched.length > STEP_LIMIT){
+    pager.push(`<button type="button" id="showMoreBtn">Show more (${matched.length - STEP_LIMIT} remaining in loaded slice)</button>`);
+  }
+  if(CUR.truncated_steps){
+    const nextOffset = (CUR.offset||0) + loaded.length;
+    pager.push(`<button type="button" id="loadServerBtn" data-offset="${nextOffset}">Load more from server (${total - nextOffset} remaining)</button>`);
+  }
+  $('stepPager').innerHTML = pager.join('');
 }
 
-window.jumpStep = function(idx){
-  STEP_FILTER = 'all';
+async function jumpStep(idx){
+  if(!CUR) return;
+  let cleared = false;
+  if(STEP_FILTER !== 'all'){ STEP_FILTER = 'all'; cleared = true; }
+  if($('searchBox').value){ $('searchBox').value = ''; cleared = true; }
+  let pos = (CUR.steps||[]).findIndex(s => s.index === idx);
+  if(pos < 0 && CUR.truncated_steps){
+    await loadSession(CUR.session_key || $('sessionSel').value, 'include_step=' + encodeURIComponent(idx));
+    if(!CUR) return;
+    pos = (CUR.steps||[]).findIndex(s => s.index === idx);
+  }
+  if(pos >= 0 && pos >= STEP_LIMIT){
+    STEP_LIMIT = pos + 50;
+  }
   renderStepFilters();
   renderSteps();
-  const el = $('step-'+idx);
-  if(el){ el.scrollIntoView({behavior:'smooth',block:'center'}); el.classList.add('flash'); setTimeout(()=>el.classList.remove('flash'),1800); }
-};
+  const el = $('step-' + idx);
+  if(el){
+    el.scrollIntoView({behavior:'smooth', block:'center'});
+    el.classList.add('flash');
+    setTimeout(()=>{ el.classList.remove('flash'); }, 1800);
+    if(cleared) toast(`Cleared active filter to show step #${idx}`);
+  } else {
+    toast(`Step #${idx} is not available in this trace view.`);
+  }
+}
 
-window.pinCase = async function(c){
-  PLAYBOOK = await api('/api/playbook/pin',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(c)});
-  await loadSession(CUR.report.session_id);
-  toast('Pinned '+c.id+' to playbook');
-};
+async function pinCaseByKey(key){
+  const c = FINDING_MAP[key];
+  if(!c || !CUR) return;
+  try {
+    PLAYBOOK = await api('/api/playbook/pin',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(c)});
+    PLAYBOOK_ERR = '';
+    await loadSession(CUR.session_key || $('sessionSel').value);
+    toast('Pinned '+c.id+' to playbook');
+  } catch (e) {
+    toast('Pin failed: ' + (e ? e.message : 'unknown error'));
+  }
+}
 
-window.unpinCase = async function(id){
-  PLAYBOOK = await api('/api/playbook/'+encodeURIComponent(id),{method:'DELETE'});
-  await loadSession(CUR.report.session_id);
-  toast('Removed '+id);
-};
+async function unpinCase(id){
+  try {
+    PLAYBOOK = await api('/api/playbook/'+encodeURIComponent(id),{method:'DELETE'});
+    PLAYBOOK_ERR = '';
+    if(CUR) await loadSession(CUR.session_key || $('sessionSel').value);
+    else renderPlaybook(null);
+    toast('Removed '+id);
+  } catch (e) {
+    toast('Remove failed: ' + (e ? e.message : 'unknown error'));
+  }
+}
+
+// Delegated click & keyboard handlers (zero inline JS attributes).
+document.addEventListener('click', e => {
+  const pin = e.target.closest('[data-pin-id]');
+  if(pin && !pin.disabled){ pinCaseByKey(pin.getAttribute('data-pin-id')); return; }
+  const unpin = e.target.closest('[data-unpin-id]');
+  if(unpin){ unpinCase(unpin.getAttribute('data-unpin-id')); return; }
+  const jump = e.target.closest('[data-jump-step]');
+  if(jump){ jumpStep(Number(jump.getAttribute('data-jump-step'))); return; }
+  const flt = e.target.closest('[data-filter]');
+  if(flt){ STEP_FILTER = flt.getAttribute('data-filter'); STEP_LIMIT = 250; renderStepFilters(); renderSteps(); return; }
+  if(e.target.id === 'showMoreBtn'){ STEP_LIMIT += 250; renderSteps(); return; }
+  if(e.target.id === 'loadServerBtn' && CUR){
+    const nextOff = Number(e.target.getAttribute('data-offset')) || 0;
+    loadSession(CUR.session_key || $('sessionSel').value, 'offset=' + nextOff + '&limit=800');
+  }
+});
+
+document.addEventListener('keydown', e => {
+  if(e.key !== 'Enter' && e.key !== ' ') return;
+  const jump = e.target.closest && e.target.closest('[data-jump-step]');
+  if(jump && jump.tagName !== 'BUTTON'){
+    e.preventDefault();
+    jumpStep(Number(jump.getAttribute('data-jump-step')));
+  }
+});
 
 $('sessionSel').addEventListener('change', e => loadSession(e.target.value));
-$('provFilter').addEventListener('change', () => { populateSessions(); if($('sessionSel').value) loadSession($('sessionSel').value); });
-$('showSub').addEventListener('change', () => { populateSessions(); if($('sessionSel').value) loadSession($('sessionSel').value); });
-$('searchBox').addEventListener('input', () => { if(CUR){ renderFindings(CUR.report); renderSteps(); } });
+$('provFilter').addEventListener('change', () => { populateSessions(); loadSession($('sessionSel').value); });
+$('showSub').addEventListener('change', () => { populateSessions(); loadSession($('sessionSel').value); });
+$('rescanBtn').addEventListener('click', () => { init(); });
 
-init().catch(e => { document.body.insertAdjacentHTML('afterbegin', `<div class="card" style="margin:14px;border-color:#f85149">Failed to load: ${esc(e.message)}</div>`); });
+let _searchTm = null;
+$('searchBox').addEventListener('input', () => {
+  clearTimeout(_searchTm);
+  _searchTm = setTimeout(() => {
+    if(CUR){ renderFindings(CUR.report); renderSteps(); }
+  }, 150);
+});
+
+init();
 </script>
 </body>
 </html>

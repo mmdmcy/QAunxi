@@ -115,7 +115,14 @@ func Discover(opts DiscoverOptions) ([]SessionInfo, error) {
 	}
 
 	if opts.Dir != "" {
-		err := filepath.WalkDir(opts.Dir, func(path string, d fs.DirEntry, err error) error {
+		stDir, err := os.Stat(opts.Dir)
+		if err != nil {
+			return nil, fmt.Errorf("transcript directory unavailable: %w", err)
+		}
+		if !stDir.IsDir() {
+			return nil, fmt.Errorf("transcript path is not a directory: %s", opts.Dir)
+		}
+		err = filepath.WalkDir(opts.Dir, func(path string, d fs.DirEntry, err error) error {
 			if err != nil || d.IsDir() {
 				return nil
 			}

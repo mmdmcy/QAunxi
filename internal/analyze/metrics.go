@@ -2,6 +2,7 @@ package analyze
 
 import (
 	"encoding/json"
+	"fmt"
 	"math"
 	"sort"
 	"strings"
@@ -17,6 +18,8 @@ type Report struct {
 	Title           string         `json:"title"`
 	SourcePath      string         `json:"source_path"`
 	IsSubagent      bool           `json:"is_subagent"`
+	Status          string         `json:"status,omitempty"`        // VALID | INVALID | INSUFFICIENT_DATA
+	StatusReason    string         `json:"status_reason,omitempty"`
 	Models          []string       `json:"models"`
 	PrimaryModel    string         `json:"primary_model"`
 	ModelSwitches   int            `json:"model_switches"`
@@ -106,12 +109,13 @@ type ContextPoint struct {
 	ZeroThink     bool   `json:"zero_think,omitempty"`
 }
 
-// Compaction marks a context window drop exceeding 35% between planner steps.
+// Compaction marks an explicit checkpoint or an inferred context window drop exceeding 35% between planner steps.
 type Compaction struct {
-	StepIndex int   `json:"step_index"`
-	Before    int64 `json:"before_tokens"`
-	After     int64 `json:"after_tokens"`
-	DropPct   int   `json:"drop_pct"`
+	StepIndex int    `json:"step_index"`
+	Before    int64  `json:"before_tokens"`
+	After     int64  `json:"after_tokens"`
+	DropPct   int    `json:"drop_pct"`
+	Kind      string `json:"kind,omitempty"` // explicit | inferred
 }
 
 // Finding describes one detected failure or good pattern ("keeper").
@@ -188,6 +192,13 @@ func Analyze(tr *trace.Trace) Report {
 			}
 		case "checkpoint":
 			pt.IsCompaction = true
+			dropPct := 0
+			if prevCtx > 0 && st.ContextTokens > 0 && st.ContextTokens < prevCtx {
+				dropPct = int(math.Round((1 - float64(st.ContextTokens)/float64(prevCtx)) * 100))
+			}
+			r.Compactions = append(r.Compactions, Compaction{
+				StepIndex: st.Index, Before: prevCtx, After: st.ContextTokens, DropPct: dropPct, Kind: "explicit",
+			})
 			clear(readsSinceEdit)
 		case "tool":
 			m.ToolSteps++
@@ -245,7 +256,7 @@ func Analyze(tr *trace.Trace) Report {
 			if prevCtx >= 50000 && st.ContextTokens > 0 && float64(st.ContextTokens) < float64(prevCtx)*0.65 {
 				dropPct := int(math.Round((1 - float64(st.ContextTokens)/float64(prevCtx)) * 100))
 				r.Compactions = append(r.Compactions, Compaction{
-					StepIndex: st.Index, Before: prevCtx, After: st.ContextTokens, DropPct: dropPct,
+					StepIndex: st.Index, Before: prevCtx, After: st.ContextTokens, DropPct: dropPct, Kind: "inferred",
 				})
 				pt.IsCompaction = true
 				clear(readsSinceEdit)
@@ -319,9 +330,7 @@ func Analyze(tr *trace.Trace) Report {
 		}
 	}
 
-	if m.CompactionCount == 0 {
-		m.CompactionCount = len(r.Compactions)
-	}
+	m.CompactionCount = len(r.Compactions)
 	if m.AssistantSteps > 0 {
 		m.AvgOutputTokens = m.TotalOutputTokens / int64(m.AssistantSteps)
 		m.ThinkingCoverage = float64(m.ThinkingSteps) / float64(m.AssistantSteps)
@@ -380,6 +389,20 @@ func Analyze(tr *trace.Trace) Report {
 		return r.DuplicateFiles[i].Reads > r.DuplicateFiles[j].Reads
 	})
 
+	if len(tr.Steps) == 0 {
+		if tr.ParseWarnings > 0 {
+			r.Status = "INVALID"
+			r.StatusReason = fmt.Sprintf("no usable steps parsed (%d parse warning(s))", tr.ParseWarnings)
+		} else {
+			r.Status = "INSUFFICIENT_DATA"
+			r.StatusReason = "transcript contains no steps"
+		}
+		r.HealthScore = 0
+		r.Grade = "—"
+		r.ScoreBreakdown = []ScoreItem{{Rule: r.Status, Delta: 0, Note: r.StatusReason}}
+		return r
+	}
+	r.Status = "VALID"
 	r.Failures, r.Keepers = runDetectors(tr, &r)
 	r.HealthScore, r.Grade, r.ScoreBreakdown = computeScore(&r)
 	return r

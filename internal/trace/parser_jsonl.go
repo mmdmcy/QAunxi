@@ -81,6 +81,14 @@ func ParseGenericJSONL(path string, opts ParseOptions) (*Trace, error) {
 					}
 				}
 				p, c := extractPathAndCmd(args)
+				p, np := Redact(p, opts)
+				c, nc := Redact(c, opts)
+				tr.RedactedSecrets += np + nc
+				for k, v := range args {
+					rv, nv := Redact(v, opts)
+					args[k] = rv
+					tr.RedactedSecrets += nv
+				}
 				st.ToolCalls = append(st.ToolCalls, ToolCall{
 					ID: asStr(tm["id"]), Name: name, Path: p, Command: c, Args: args,
 				})

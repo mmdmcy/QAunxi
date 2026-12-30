@@ -20,17 +20,42 @@ type CheckResult struct {
 
 // VerifyReport aggregates all playbook evaluations.
 type VerifyReport struct {
-	Passed    int           `json:"passed"`
-	Regressed int           `json:"regressed"`
-	Drifted   int           `json:"drifted"`
-	Clean     bool          `json:"clean"`
-	Results   []CheckResult `json:"results"`
+	Passed         int           `json:"passed"`
+	Regressed      int           `json:"regressed"`
+	Drifted        int           `json:"drifted"`
+	Invalid        int           `json:"invalid,omitempty"`
+	EvaluatedCases int           `json:"evaluated_cases"`
+	Clean          bool          `json:"clean"`
+	Results        []CheckResult `json:"results"`
 }
 
 // Verify checks every pinned failure and keeper against the provided analyzed reports.
 func Verify(store Store, reports []analyze.Report) VerifyReport {
 	vr := VerifyReport{Clean: true}
 	for _, rep := range reports {
+		if rep.Status == "INVALID" || rep.Status == "INSUFFICIENT_DATA" {
+			reason := rep.StatusReason
+			if reason == "" {
+				reason = "trace has no usable steps to verify"
+			}
+			for _, c := range store.Cases {
+				vr.Invalid++
+				vr.Clean = false
+				vr.Results = append(vr.Results, CheckResult{
+					CaseID:    c.ID,
+					Kind:      c.Kind,
+					Title:     c.Title,
+					SessionID: rep.SessionID,
+					Status:    rep.Status,
+					Reason:    reason,
+				})
+			}
+			if len(store.Cases) == 0 {
+				vr.Invalid++
+				vr.Clean = false
+			}
+			continue
+		}
 		fset := map[string]analyze.Finding{}
 		for _, f := range rep.Failures {
 			fset[f.ID] = f
@@ -78,6 +103,7 @@ func Verify(store Store, reports []analyze.Report) VerifyReport {
 					}
 				}
 			}
+			vr.EvaluatedCases++
 			switch res.Status {
 			case "PASS":
 				vr.Passed++

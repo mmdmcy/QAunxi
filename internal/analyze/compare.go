@@ -53,6 +53,9 @@ func Compare(reports []Report) CompareResult {
 	}
 	groups := map[string]*acc{}
 	for _, r := range reports {
+		if r.Status != "" && r.Status != "VALID" {
+			continue
+		}
 		mod := r.PrimaryModel
 		if mod == "" {
 			mod = "unknown"
