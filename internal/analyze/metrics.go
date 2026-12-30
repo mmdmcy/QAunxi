@@ -125,6 +125,7 @@ type Finding struct {
 	Mechanism    string  `json:"mechanism"`
 	SuggestedFix string  `json:"suggested_fix"`
 	MetricValue  float64 `json:"metric_value,omitempty"`
+	StateKey     string  `json:"-"`
 }
 
 // ScoreItem records one transparent term of the Health Score formula.
@@ -154,7 +155,7 @@ func Analyze(tr *trace.Trace) Report {
 
 	toolCounts := map[string]int{}
 	readsSinceEdit := map[string]int{}
-	totalReads := map[string]int{}
+	maxSigReads := map[string]int{}
 	var thinkSum int64
 	var hiddenThinkSum int64
 	var prevCtx int64
@@ -187,6 +188,7 @@ func Analyze(tr *trace.Trace) Report {
 			}
 		case "checkpoint":
 			pt.IsCompaction = true
+			clear(readsSinceEdit)
 		case "tool":
 			m.ToolSteps++
 			if st.IsError {
@@ -246,6 +248,7 @@ func Analyze(tr *trace.Trace) Report {
 					StepIndex: st.Index, Before: prevCtx, After: st.ContextTokens, DropPct: dropPct,
 				})
 				pt.IsCompaction = true
+				clear(readsSinceEdit)
 			}
 			if st.ContextTokens > 0 {
 				prevCtx = st.ContextTokens
@@ -297,10 +300,12 @@ func Analyze(tr *trace.Trace) Report {
 					}
 				} else if isReadTool(tc.Name) {
 					m.ReadCallCount++
-					if tc.Path != "" {
+					if tc.Path != "" && !isVolatileReadPath(tc.Path) {
 						sig := readSignature(tc)
-						totalReads[tc.Path]++
 						readsSinceEdit[sig]++
+						if readsSinceEdit[sig] > maxSigReads[sig] {
+							maxSigReads[sig] = readsSinceEdit[sig]
+						}
 						if readsSinceEdit[sig] > 1 {
 							m.DuplicateReads++
 						}
@@ -354,9 +359,9 @@ func Analyze(tr *trace.Trace) Report {
 		m.TopTools = m.TopTools[:10]
 	}
 
-	// Only surface files that actually had repeated identical slices (not clean pagination).
+	// Only surface files that actually had repeated identical slices within one edit/compaction epoch.
 	dupByPath := map[string]int{}
-	for sig, cnt := range readsSinceEdit {
+	for sig, cnt := range maxSigReads {
 		if cnt >= 2 {
 			p := sig
 			if i := strings.IndexByte(sig, '|'); i >= 0 {
@@ -367,13 +372,6 @@ func Analyze(tr *trace.Trace) Report {
 	}
 	for p, cnt := range dupByPath {
 		r.DuplicateFiles = append(r.DuplicateFiles, FileCount{Path: p, Reads: cnt})
-	}
-	if len(r.DuplicateFiles) == 0 && m.DuplicateReads > 0 {
-		for p, cnt := range totalReads {
-			if cnt >= 3 {
-				r.DuplicateFiles = append(r.DuplicateFiles, FileCount{Path: p, Reads: cnt})
-			}
-		}
 	}
 	sort.Slice(r.DuplicateFiles, func(i, j int) bool {
 		if r.DuplicateFiles[i].Reads == r.DuplicateFiles[j].Reads {
@@ -387,6 +385,12 @@ func Analyze(tr *trace.Trace) Report {
 	return r
 }
 
+const maxContextLengthPenalty = 15
+
+func isContextLengthRule(id string) bool {
+	return id == "context-rot-threshold" || id == "compaction-amnesia" || id == "session-topic-overload"
+}
+
 func computeScore(r *Report) (int, string, []ScoreItem) {
 	score := 100
 	items := []ScoreItem{{Rule: "base", Delta: 100, Note: "starting score"}}
@@ -397,15 +401,31 @@ func computeScore(r *Report) (int, string, []ScoreItem) {
 		score += delta
 		items = append(items, ScoreItem{Rule: rule, Delta: delta, Note: note})
 	}
+	ctxPenaltyUsed := 0
 	for _, f := range r.Failures {
+		var pen int
 		switch f.Severity {
 		case "high":
-			add(f.ID, -15, f.Title)
+			pen = 15
 		case "medium":
-			add(f.ID, -8, f.Title)
+			pen = 8
 		default:
-			add(f.ID, -4, f.Title)
+			pen = 4
 		}
+		if isContextLengthRule(f.ID) {
+			remaining := maxContextLengthPenalty - ctxPenaltyUsed
+			if remaining <= 0 {
+				items = append(items, ScoreItem{Rule: f.ID, Delta: 0, Note: f.Title + " (covered by context/length cap)"})
+				continue
+			}
+			if pen > remaining {
+				add(f.ID, -remaining, f.Title+" (capped with context/length group)")
+				ctxPenaltyUsed += remaining
+				continue
+			}
+			ctxPenaltyUsed += pen
+		}
+		add(f.ID, -pen, f.Title)
 	}
 	for _, k := range r.Keepers {
 		add(k.ID, +3, k.Title)
@@ -501,6 +521,17 @@ func isSubagentTool(name string) bool {
 func isShellTool(name string) bool {
 	n := strings.ToLower(name)
 	return n == "run_command" || n == "bash" || n == "shell" || n == "shell_command" || n == "exec_command"
+}
+
+func isVolatileReadPath(p string) bool {
+	low := normalizeSlashLower(p)
+	if low == "" {
+		return false
+	}
+	if strings.HasSuffix(low, ".log") || strings.HasSuffix(low, "/stdout") || strings.HasSuffix(low, "/stderr") {
+		return true
+	}
+	return strings.Contains(low, "/.system_generated/tasks/")
 }
 
 func readSignature(tc trace.ToolCall) string {

@@ -264,3 +264,28 @@ func TestPythonCheckScriptsVerifyDocs(t *testing.T) {
 		t.Error("expected doc check script not to satisfy unit test claim")
 	}
 }
+
+func TestClassifyCommand(t *testing.T) {
+	cases := []struct {
+		cmd  string
+		want string
+	}{
+		{"npm run test", "test"},
+		{"pnpm test", "test"},
+		{"yarn test", "test"},
+		{"bun test", "test"},
+		{"flutter test", "test"},
+		{"dart test", "test"},
+		{"node --test tests/a.test.js", "test"},
+		{"node --test-reporter spec", ""},
+		{"python3 -u tests/test_bar.py", "test"},
+		{"go test --list", ""},
+		{"npm run test -- --dry-run", ""},
+		{"echo npm run test", ""},
+	}
+	for _, tc := range cases {
+		if got := ClassifyCommand(tc.cmd); got != tc.want {
+			t.Errorf("ClassifyCommand(%q) = %q, want %q", tc.cmd, got, tc.want)
+		}
+	}
+}

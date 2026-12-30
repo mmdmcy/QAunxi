@@ -13,9 +13,10 @@ type ModelSummary struct {
 	AvgHealthScore       float64 `json:"avg_health_score"`
 	AvgCacheHitRatio     float64 `json:"avg_cache_hit_ratio"`
 	AvgOutputTokens      float64 `json:"avg_output_tokens"`
-	AvgThinkingChars     float64 `json:"avg_thinking_chars"`
-	AvgThinkingCov       float64 `json:"avg_thinking_coverage"`
-	TotalCompactions     int     `json:"total_compactions"`
+	AvgThinkingChars        float64 `json:"avg_thinking_chars"`
+	AvgThinkingCov          float64 `json:"avg_thinking_coverage"`
+	AvgHiddenThinkingTokens float64 `json:"avg_hidden_thinking_tokens,omitempty"`
+	TotalCompactions        int     `json:"total_compactions"`
 	TotalFrustrations    int     `json:"total_frustrations"`
 	TotalToolErrors      int     `json:"total_tool_errors"`
 	TotalDuplicateRead   int     `json:"total_duplicate_reads"`
@@ -39,9 +40,10 @@ func Compare(reports []Report) CompareResult {
 		cacheIn   int64
 		cacheRead int64
 		outTok    int64
-		thinkSum  float64
-		thinkCov  float64
-		compact   int
+		thinkSum       float64
+		thinkCov       float64
+		hiddenThinkSum float64
+		compact        int
 		frust     int
 		errs      int
 		dups      int
@@ -69,6 +71,7 @@ func Compare(reports []Report) CompareResult {
 		a.outTok += r.Metrics.TotalOutputTokens
 		a.thinkSum += float64(r.Metrics.AvgThinkingChars * r.Metrics.AssistantSteps)
 		a.thinkCov += r.Metrics.ThinkingCoverage * float64(r.Metrics.AssistantSteps)
+		a.hiddenThinkSum += float64(r.Metrics.AvgHiddenThinkingTokens * int64(r.Metrics.AssistantSteps))
 		a.compact += r.Metrics.CompactionCount
 		a.frust += r.Metrics.FrustrationTurns
 		a.errs += r.Metrics.ToolErrorCount
@@ -85,9 +88,10 @@ func Compare(reports []Report) CompareResult {
 			AssistantSteps:       a.steps,
 			AvgHealthScore:       a.scoreSum / float64(max(1, a.sessions)),
 			AvgOutputTokens:      float64(a.outTok) / float64(max(1, a.steps)),
-			AvgThinkingChars:     a.thinkSum / float64(max(1, a.steps)),
-			AvgThinkingCov:       a.thinkCov / float64(max(1, a.steps)),
-			TotalCompactions:     a.compact,
+			AvgThinkingChars:        a.thinkSum / float64(max(1, a.steps)),
+			AvgThinkingCov:          a.thinkCov / float64(max(1, a.steps)),
+			AvgHiddenThinkingTokens: a.hiddenThinkSum / float64(max(1, a.steps)),
+			TotalCompactions:        a.compact,
 			TotalFrustrations:    a.frust,
 			TotalToolErrors:      a.errs,
 			TotalDuplicateRead:   a.dups,
@@ -109,16 +113,16 @@ func Compare(reports []Report) CompareResult {
 
 	for _, ms := range out.Models {
 		if ms.TotalCompactions > 0 {
-			out.Recommendations = append(out.Recommendations, fmt.Sprintf("%s recorded %d compaction event(s); shorten sessions before hitting the context ceiling.", ms.Model, ms.TotalCompactions))
+			out.Recommendations = append(out.Recommendations, fmt.Sprintf("%s recorded %d compaction event(s); consider splitting work at natural topic shifts (advisory) and keeping hard constraints in files/checks.", ms.Model, ms.TotalCompactions))
 		}
-		if !groups[ms.Model].codex && ms.AssistantSteps >= 20 && ms.AvgThinkingCov < 0.65 {
+		if !groups[ms.Model].codex && !isHighEffortModel(ms.Model) && ms.AvgHiddenThinkingTokens < 50 && ms.AssistantSteps >= 20 && ms.AvgThinkingCov < 0.65 {
 			out.Recommendations = append(out.Recommendations, fmt.Sprintf("%s thought on only %.0f%% of steps; raise thinking effort to high/xhigh for complex work.", ms.Model, ms.AvgThinkingCov*100))
 		}
 		if ms.TotalDuplicateRead >= 10 {
 			out.Recommendations = append(out.Recommendations, fmt.Sprintf("%s had %d redundant file reads; delegate bounded reads or use a higher-discipline executor model.", ms.Model, ms.TotalDuplicateRead))
 		}
 		if ms.AvgCostPerSessionUSD >= 5.0 {
-			out.Recommendations = append(out.Recommendations, fmt.Sprintf("%s averaged $%.2f/session API-equivalent ($%.2f total); wrap up sessions before 180k tokens and isolate heavy reads in subagents.", ms.Model, ms.AvgCostPerSessionUSD, ms.TotalEstCostUSD))
+			out.Recommendations = append(out.Recommendations, fmt.Sprintf("%s averaged $%.2f/session API-equivalent ($%.2f total); isolating heavy reads in subagents helps keep context leaner (180k/200k thresholds are advisory).", ms.Model, ms.AvgCostPerSessionUSD, ms.TotalEstCostUSD))
 		}
 		if ms.TotalCacheMissSpikes >= 5 {
 			out.Recommendations = append(out.Recommendations, fmt.Sprintf("%s hit %d cold-prefill cache-miss spike(s); avoid idle resumes past 200k and minimize mid-session model switches.", ms.Model, ms.TotalCacheMissSpikes))

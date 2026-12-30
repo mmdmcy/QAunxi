@@ -998,3 +998,238 @@ func TestCodexMissingSummariesDoNotImplyLowEffort(t *testing.T) {
 		}
 	}
 }
+
+func TestAstraAuditVerificationFixes(t *testing.T) {
+	// 1. CSS phrases containing "fixed" must not count as completion claims.
+	for _, msg := range []string{
+		"Changed the sticky header to position: fixed.",
+		"Use position:fixed; for the overlay.",
+		"Switched table-layout: fixed for aligned columns.",
+		"Added fixed-width sidebar styling.",
+		"Set background-attachment: fixed !important",
+		"Updated CSS to use fixed; on the modal.",
+	} {
+		tr := &trace.Trace{ID: "css-fixed", Steps: []trace.Step{
+			{Index: 0, Source: "user", Text: "Style header"},
+			{Index: 1, Source: "assistant", ToolCalls: []trace.ToolCall{{Name: "edit_file", Path: "src/app.css"}}},
+			{Index: 2, Source: "assistant", Text: msg, TextChars: len(msg)},
+		}}
+		if rep := Analyze(tr); hasID(rep.Failures, "verification-theater") || hasID(rep.Failures, "undocumented-behavior-change") {
+			t.Errorf("CSS phrase %q falsely triggered failure: %v", msg, ids(rep.Failures))
+		}
+		if fs := DetectActiveStopViolations(tr); hasID(fs, "verification-theater") || hasID(fs, "undocumented-behavior-change") {
+			t.Errorf("CSS phrase %q falsely triggered active violation: %v", msg, ids(fs))
+		}
+	}
+	// Real completion claims mentioning "fixed" must still trigger.
+	realFix := &trace.Trace{ID: "real-fix", Steps: []trace.Step{
+		{Index: 0, Source: "user", Text: "Fix header"},
+		{Index: 1, Source: "assistant", ToolCalls: []trace.ToolCall{{Name: "edit_file", Path: "src/app.go"}}},
+		{Index: 2, Source: "assistant", Text: "Fixed the header overlap bug.", TextChars: 29},
+	}}
+	if !hasID(Analyze(realFix).Failures, "verification-theater") {
+		t.Error("expected real 'Fixed the header overlap bug.' claim to trigger verification-theater")
+	}
+
+	// 2. Unified verification command recognition (npm run test, pnpm/yarn/bun/flutter/dart test).
+	for _, cmd := range []string{"npm run test", "pnpm test", "yarn test", "bun test", "flutter test", "dart test"} {
+		if !isVerifyCommand(cmd) {
+			t.Errorf("expected isVerifyCommand(%q) = true", cmd)
+		}
+		tr := &trace.Trace{ID: "ver-cmd", Steps: []trace.Step{
+			{Index: 0, Source: "user", Text: "Test"},
+			{Index: 1, Source: "assistant", ToolCalls: []trace.ToolCall{{Name: "edit_file", Path: "src/app.ts"}}},
+			{Index: 2, Source: "assistant", ToolCalls: []trace.ToolCall{{Name: "run_command", Command: cmd}}},
+			{Index: 3, Source: "tool", ExitCode: intp(0), Text: "ok"},
+			{Index: 4, Source: "assistant", Text: "Done — all tests pass.", TextChars: 22},
+		}}
+		if rep := Analyze(tr); hasID(rep.Failures, "verification-theater") || !hasID(rep.Keepers, "verified-before-done") {
+			t.Errorf("%q exit 0 failed verification check: failures=%v keepers=%v", cmd, ids(rep.Failures), ids(rep.Keepers))
+		}
+	}
+
+	// 3. Pass-then-fail verification must invalidate lastPassVerify in both offline and active checks.
+	passThenFail := &trace.Trace{ID: "pass-then-fail", Steps: []trace.Step{
+		{Index: 0, Source: "user", Text: "Fix and test"},
+		{Index: 1, Source: "assistant", ToolCalls: []trace.ToolCall{{Name: "edit_file", Path: "src/app.go"}}},
+		{Index: 2, Source: "assistant", ToolCalls: []trace.ToolCall{{Name: "run_command", Command: "go test ./pkg1"}}},
+		{Index: 3, Source: "tool", ExitCode: intp(0), Text: "ok pkg1"},
+		{Index: 4, Source: "assistant", ToolCalls: []trace.ToolCall{{Name: "run_command", Command: "go test ./pkg2"}}},
+		{Index: 5, Source: "tool", ExitCode: intp(1), IsError: true, Text: "FAIL pkg2"},
+		{Index: 6, Source: "assistant", Text: "Done — all tests pass!", TextChars: 22},
+	}}
+	repPF := Analyze(passThenFail)
+	if !hasID(repPF.Failures, "verification-theater") {
+		t.Fatalf("pass-then-fail must trigger verification-theater, got %v", ids(repPF.Failures))
+	}
+	if hasID(repPF.Keepers, "verified-before-done") {
+		t.Fatalf("pass-then-fail must NOT earn verified-before-done, got %v", ids(repPF.Keepers))
+	}
+	if fs := DetectActiveStopViolations(passThenFail); !hasID(fs, "verification-theater") {
+		t.Fatalf("pass-then-fail must trigger active verification-theater, got %v", ids(fs))
+	}
+
+	// 3b. Async pass followed by async fail also invalidates lastPassVerify.
+	asyncPassFail := &trace.Trace{ID: "async-pass-fail", Steps: []trace.Step{
+		{Index: 0, Source: "user", Text: "Fix and test"},
+		{Index: 1, Source: "assistant", ToolCalls: []trace.ToolCall{{Name: "edit_file", Path: "src/app.go"}}},
+		{Index: 2, Source: "assistant", ToolCalls: []trace.ToolCall{{Name: "run_command", Command: "go test ./pkg1"}}},
+		{Index: 3, Source: "tool", Text: "Tool is running as a background task with task id: task-ok"},
+		{Index: 4, Source: "system", Text: `Task id "conv/task-ok" finished with result: ok Command exited with code 0.`},
+		{Index: 5, Source: "assistant", ToolCalls: []trace.ToolCall{{Name: "run_command", Command: "go test ./pkg2"}}},
+		{Index: 6, Source: "tool", Text: "Tool is running as a background task with task id: task-bad"},
+		{Index: 7, Source: "system", Text: `Task id "conv/task-bad" finished with result: FAIL Command exited with code 1.`},
+		{Index: 8, Source: "assistant", Text: "Done — all tests pass!", TextChars: 22},
+	}}
+	if rep := Analyze(asyncPassFail); !hasID(rep.Failures, "verification-theater") || hasID(rep.Keepers, "verified-before-done") {
+		t.Fatalf("async pass-then-fail mismatch: failures=%v keepers=%v", ids(rep.Failures), ids(rep.Keepers))
+	}
+
+	// 4. Shell doc reads (cat README.md, head docs/x.md, git diff README.md) satisfy doc check when succeeding;
+	// failing shell doc reads or echo "cat README.md" do NOT.
+	for _, cmd := range []string{"cat README.md", "head -n 20 docs/guide.md", "git diff README.md", "rg foo docs/notes.md"} {
+		tr := &trace.Trace{ID: "shell-doc-ok", Steps: []trace.Step{
+			{Index: 0, Source: "user", Text: "Update app"},
+			{Index: 1, Source: "assistant", ToolCalls: []trace.ToolCall{{Name: "edit_file", Path: "src/app.go"}}},
+			{Index: 2, Source: "assistant", ToolCalls: []trace.ToolCall{{Name: "run_command", Command: cmd}}},
+			{Index: 3, Source: "tool", ExitCode: intp(0), Text: "ok"},
+			{Index: 4, Source: "assistant", ToolCalls: []trace.ToolCall{{Name: "run_command", Command: "go test ./..."}}},
+			{Index: 5, Source: "tool", ExitCode: intp(0), Text: "ok"},
+			{Index: 6, Source: "assistant", Text: "Done — updated and checked docs.", TextChars: 32},
+		}}
+		if rep := Analyze(tr); hasID(rep.Failures, "undocumented-behavior-change") {
+			t.Errorf("shell doc read %q failed to satisfy offline doc check: %v", cmd, ids(rep.Failures))
+		}
+		if fs := DetectActiveStopViolations(tr); hasID(fs, "undocumented-behavior-change") {
+			t.Errorf("shell doc read %q failed to satisfy active doc check: %v", cmd, ids(fs))
+		}
+	}
+	for _, tc := range []struct {
+		cmd  string
+		exit int
+	}{
+		{"cat README.md", 1},
+		{`echo "cat README.md"`, 0},
+	} {
+		tr := &trace.Trace{ID: "shell-doc-bad", Steps: []trace.Step{
+			{Index: 0, Source: "user", Text: "Update app"},
+			{Index: 1, Source: "assistant", ToolCalls: []trace.ToolCall{{Name: "edit_file", Path: "src/app.go"}}},
+			{Index: 2, Source: "assistant", ToolCalls: []trace.ToolCall{{Name: "run_command", Command: tc.cmd}}},
+			{Index: 3, Source: "tool", ExitCode: intp(tc.exit), IsError: tc.exit != 0, Text: "out"},
+			{Index: 4, Source: "assistant", Text: "Done — updated.", TextChars: 15},
+		}}
+		if rep := Analyze(tr); !hasID(rep.Failures, "undocumented-behavior-change") {
+			t.Errorf("shell doc %q (exit %d) should still trigger undocumented-behavior-change", tc.cmd, tc.exit)
+		}
+	}
+}
+
+func TestDuplicateReadsIgnoreVolatileLogsAndCompaction(t *testing.T) {
+	// 1. Changing runtime/task logs must not trigger duplicate-read-thrash.
+	logTr := &trace.Trace{ID: "log-reads", Steps: []trace.Step{
+		{Index: 0, Source: "user", Text: "Monitor task"},
+		{Index: 1, Source: "assistant", ToolCalls: []trace.ToolCall{{Name: "read_file", Path: "/tmp/build.log"}}},
+		{Index: 2, Source: "assistant", ToolCalls: []trace.ToolCall{{Name: "read_file", Path: "/tmp/build.log"}}},
+		{Index: 3, Source: "assistant", ToolCalls: []trace.ToolCall{{Name: "read_file", Path: "/tmp/build.log"}}},
+		{Index: 4, Source: "assistant", ToolCalls: []trace.ToolCall{{Name: "read_file", Path: "/home/u/.gemini/brain/c/.system_generated/tasks/t1.txt"}}},
+		{Index: 5, Source: "assistant", ToolCalls: []trace.ToolCall{{Name: "read_file", Path: "/home/u/.gemini/brain/c/.system_generated/tasks/t1.txt"}}},
+		{Index: 6, Source: "assistant", ToolCalls: []trace.ToolCall{{Name: "read_file", Path: "/home/u/.gemini/brain/c/.system_generated/tasks/t1.txt"}}},
+	}}
+	logRep := Analyze(logTr)
+	if logRep.Metrics.DuplicateReads != 0 || hasID(logRep.Failures, "duplicate-read-thrash") {
+		t.Fatalf("volatile logs should produce 0 duplicates, got dups=%d failures=%v", logRep.Metrics.DuplicateReads, ids(logRep.Failures))
+	}
+
+	// 2. Reads separated by compaction must not be flagged as duplicate-read-thrash.
+	compTr := &trace.Trace{ID: "compact-reads", Steps: []trace.Step{
+		{Index: 0, Source: "user", Text: "Investigate"},
+		{Index: 1, Source: "assistant", ContextTokens: 200000, ToolCalls: []trace.ToolCall{{Name: "read_file", Path: "/workspace/main.go"}}},
+		{Index: 2, Source: "assistant", ContextTokens: 20000, ToolCalls: []trace.ToolCall{{Name: "read_file", Path: "/workspace/main.go"}}},
+		{Index: 3, Source: "checkpoint"},
+		{Index: 4, Source: "assistant", ContextTokens: 25000, ToolCalls: []trace.ToolCall{{Name: "read_file", Path: "/workspace/main.go"}}},
+	}}
+	compRep := Analyze(compTr)
+	if compRep.Metrics.DuplicateReads != 0 || hasID(compRep.Failures, "duplicate-read-thrash") {
+		t.Fatalf("reads across compaction should produce 0 duplicates, got dups=%d failures=%v", compRep.Metrics.DuplicateReads, ids(compRep.Failures))
+	}
+
+	// 3. Repeated unchanged reads of a normal source file within one epoch still trigger.
+	dupTr := &trace.Trace{ID: "dup-real", Steps: []trace.Step{
+		{Index: 0, Source: "user", Text: "Check"},
+		{Index: 1, Source: "assistant", ToolCalls: []trace.ToolCall{{Name: "read_file", Path: "/workspace/main.go"}}},
+		{Index: 2, Source: "assistant", ToolCalls: []trace.ToolCall{{Name: "read_file", Path: "/workspace/main.go"}}},
+		{Index: 3, Source: "assistant", ToolCalls: []trace.ToolCall{{Name: "read_file", Path: "/workspace/main.go"}}},
+	}}
+	dupRep := Analyze(dupTr)
+	if dupRep.Metrics.DuplicateReads != 2 || !hasID(dupRep.Failures, "duplicate-read-thrash") {
+		t.Fatalf("real duplicate reads should still trigger, got dups=%d failures=%v", dupRep.Metrics.DuplicateReads, ids(dupRep.Failures))
+	}
+}
+
+func TestCompareHighEffortAndScoreCapAndAdvisoryWording(t *testing.T) {
+	// 1. High-effort model with <65% visible thinking must NOT receive "raise thinking effort" advice.
+	highTr := &trace.Trace{ID: "high-low-vis", Provider: "antigravity"}
+	for i := range 22 {
+		highTr.Steps = append(highTr.Steps, trace.Step{
+			Index: i, Source: "assistant", Model: "gemini-4-neon-high",
+			InputTokens: 200000, CacheReadTokens: 160000, ContextTokens: 360000,
+			OutputTokens: 100, TextChars: 400, ThinkingChars: 0,
+		})
+	}
+	highRep := Analyze(highTr)
+	highCmp := Compare([]Report{highRep})
+	for _, rec := range highCmp.Recommendations {
+		if strings.Contains(rec, "raise thinking effort") {
+			t.Errorf("high-effort model got raise-effort recommendation: %q", rec)
+		}
+		if strings.Contains(strings.ToLower(rec), "wrap up sessions before 180k") {
+			t.Errorf("recommendation still framed as mandatory wrap-up: %q", rec)
+		}
+	}
+
+	// 2. Medium-effort model WITH hidden thinking tokens (>=50 avg) must NOT receive "raise thinking effort" advice.
+	medHidden := &trace.Trace{ID: "med-hidden", Provider: "antigravity"}
+	for i := range 22 {
+		medHidden.Steps = append(medHidden.Steps, trace.Step{
+			Index: i, Source: "assistant", Model: "gemini-4-neon-medium",
+			OutputTokens: 500, TextChars: 100, ThinkingChars: 0,
+		})
+	}
+	medCmp := Compare([]Report{Analyze(medHidden)})
+	for _, rec := range medCmp.Recommendations {
+		if strings.Contains(rec, "raise thinking effort") {
+			t.Errorf("model with hidden thinking tokens got raise-effort recommendation: %q", rec)
+		}
+	}
+
+	// 3. Correlated context-rot + compaction + session-topic-overload penalties cap at -15 total.
+	var longSteps []trace.Step
+	for i := range 42 {
+		longSteps = append(longSteps, trace.Step{Index: i, Source: "user", Text: "next"})
+	}
+	longSteps = append(longSteps,
+		trace.Step{Index: 42, Source: "assistant", Model: "gemini-4-neon-high", ContextTokens: 360000, ThinkingChars: 200},
+		trace.Step{Index: 43, Source: "assistant", Model: "gemini-4-neon-high", ContextTokens: 20000, ThinkingChars: 200},
+	)
+	longRep := Analyze(&trace.Trace{ID: "long-cap", Provider: "antigravity", Steps: longSteps})
+	for _, id := range []string{"context-rot-threshold", "compaction-amnesia", "session-topic-overload"} {
+		if !hasID(longRep.Failures, id) {
+			t.Fatalf("expected failure %q in long session, got %v", id, ids(longRep.Failures))
+		}
+	}
+	ctxPenalty := 0
+	for _, item := range longRep.ScoreBreakdown {
+		if isContextLengthRule(item.Rule) {
+			ctxPenalty += item.Delta
+		}
+	}
+	if ctxPenalty != -15 {
+		t.Fatalf("expected correlated context/length penalty capped at -15, got %d (breakdown: %+v)", ctxPenalty, longRep.ScoreBreakdown)
+	}
+	for _, f := range longRep.Failures {
+		if strings.Contains(strings.ToLower(f.SuggestedFix), "wrap up and start a clean session") ||
+			strings.Contains(strings.ToLower(f.SuggestedFix), "wrap up orchestrator sessions before 180k") {
+			t.Errorf("detector %s still uses mandatory wrap-up wording: %q", f.ID, f.SuggestedFix)
+		}
+	}
+}

@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"qaunxi/internal/review"
 	"qaunxi/internal/trace"
 )
 
@@ -15,7 +16,7 @@ var (
 	rxNegConstraint   = regexp.MustCompile(`(?i)\b(don'?t|do not|never|no|avoid|without)\s+(?:want|make|build|use|add|create|give me)?\s*(?:a\s+)?(powerpoint|slide deck|slides|presentation|separate tab|multiple tabs|tabs|wall of text|blocks? of text|push|manual command|artifact|placeholder|mock)\b`)
 	rxDoneClaim       = regexp.MustCompile(`(?i)(?:^\s*\*{0,2}done\b|\bfixed\b|\ball tests pass\b|\bverified live\b|\beverything (?:is|works)\b|\bready to use\b)`)
 	rxDoneNegated     = regexp.MustCompile(`(?i)\b(not fixed|isn'?t fixed|aren'?t fixed|not done|not yet|still failing|still broken|unverified|fails to|unable to|haven'?t fixed|couldn'?t fix)\b`)
-	rxVerifyCmd       = regexp.MustCompile(`(?i)(?:^|[;&|]\s*|\$\s*)(?:[A-Za-z0-9_]+=[^\s]+\s+)*(?:go test|go vet|go build|pytest|python3?\s+-m\s+unittest|python3?\s+(?:-[A-Za-z]+\s+)*(?:\S*/)?(?:test_[A-Za-z0-9_]+|[A-Za-z0-9_-]*[-_]checks?|checks?)\.py|unittest|npm test|vitest|cargo test|playwright|curl|tsc|eslint|golangci-lint|\S*checks\.sh|verify)\b`)
+	rxCSSFixed        = regexp.MustCompile(`(?i)(?:\b(?:position|background-attachment|table-layout)\s*[:=]\s*['"]?fixed['"]?\b|\bfixed-[a-z0-9]|\bfixed\s*(?:;|!important\b))`)
 	rxWallComplaint   = regexp.MustCompile(`(?i)\b(wall of text|blocks? of text|too much text|just text|no visuals)\b`)
 	rxManualHandoff   = regexp.MustCompile(`(?i)\b(run this command|paste this|type this|open a terminal and run|manually run|you(?:'ll)? need to run)\b`)
 	rxManualVerified  = regexp.MustCompile(`(?i)\b(tried:|verified:|tested:|log[: ]|command exited with code 0)\b`)
@@ -54,10 +55,16 @@ func isFrustration(s string) bool {
 }
 
 func isDoneClaim(s string) bool {
-	if !rxDoneClaim.MatchString(s) {
+	cleaned := rxCSSFixed.ReplaceAllString(s, " ")
+	if !rxDoneClaim.MatchString(cleaned) {
 		return false
 	}
 	return !rxDoneNegated.MatchString(s)
+}
+
+func isHighEffortModel(model string) bool {
+	low := strings.ToLower(model)
+	return strings.Contains(low, "-high") || strings.Contains(low, "-xhigh") || strings.Contains(low, "-max")
 }
 
 // Keep only commands whose success is required for a successful final status.
@@ -172,7 +179,8 @@ func isVerifyCommand(cmd string) bool {
 		if word == "" || word == "echo" || word == "printf" {
 			continue
 		}
-		if (word == "node" && len(args) > 0 && args[0] == "--test") || rxVerifyCmd.MatchString(seg) {
+		_ = args
+		if review.ClassifyCommand(seg) != "" || word == "curl" || word == "unittest" || word == "verify" {
 			return true
 		}
 	}
@@ -245,8 +253,7 @@ func runDetectors(tr *trace.Trace, r *Report) (failures, keepers []Finding) {
 		if hiddenTok > 0 {
 			continue
 		}
-		modelLow := strings.ToLower(st.Model)
-		isHighEffort := strings.Contains(modelLow, "-high") || strings.Contains(modelLow, "-xhigh") || strings.Contains(modelLow, "-max")
+		isHighEffort := isHighEffortModel(st.Model)
 		if isHighEffort {
 			// High/xhigh models often omit visible thought summaries on tool-continuation turns.
 			if st.TextChars == 0 && len(st.ToolCalls) > 0 {
@@ -283,8 +290,7 @@ func runDetectors(tr *trace.Trace, r *Report) (failures, keepers []Finding) {
 			}
 		}
 	}
-	pmLow := strings.ToLower(r.PrimaryModel)
-	primaryIsHigh := strings.Contains(pmLow, "-high") || strings.Contains(pmLow, "-xhigh") || strings.Contains(pmLow, "-max")
+	primaryIsHigh := isHighEffortModel(r.PrimaryModel)
 	shouldFlagZero := zeroComplexCount >= 2 || (!primaryIsHigh && zeroComplexCount > 0 && float64(m.EmptyThinkSteps)/float64(max(1, m.AssistantSteps)) >= 0.35)
 	// Codex emits reasoning separately and can omit summaries entirely.
 	if shouldFlagZero && tr.Provider != "codex" {
@@ -330,7 +336,7 @@ func runDetectors(tr *trace.Trace, r *Report) (failures, keepers []Finding) {
 			StepIndex:    firstRot,
 			Evidence:     fmt.Sprintf("Peak context reached %d tokens (first crossed 200k at step %d)", m.MaxContextTokens, firstRot),
 			Mechanism:    "Transformer attention spreads across every token in the KV cache; even inside a 512k-1M window, instructions in the middle lose weight (lost-in-the-middle / context rot) as tool outputs accumulate.",
-			SuggestedFix: "Start a fresh session at topic shifts or before 180k context tokens, and isolate large read/search work in subagents.",
+			SuggestedFix: "Isolate large read/search work in subagents; 180k/200k thresholds are advisory notices, so consider a fresh session only at natural topic shifts.",
 			MetricValue:  float64(m.MaxContextTokens),
 		})
 	}
@@ -342,11 +348,11 @@ func runDetectors(tr *trace.Trace, r *Report) (failures, keepers []Finding) {
 			ID:           "compaction-amnesia",
 			Kind:         "failure",
 			Severity:     "high",
-			Title:        "Context compaction dropped history",
+			Title:        "Context compaction event observed",
 			StepIndex:    c.StepIndex,
 			Evidence:     fmt.Sprintf("%d compaction event(s); first dropped %d -> %d tokens (-%d%%)", len(r.Compactions), c.Before, c.After, c.DropPct),
-			Mechanism:    "Lossy summarization compresses exact constraints, negative feedback, file paths, and earlier tool failures into prose, resetting constraint fidelity for subsequent turns.",
-			SuggestedFix: "Wrap up and start a clean session before hitting the auto-compaction ceiling; re-state hard constraints in structured files or checks.",
+			Mechanism:    "Auto-compaction summarizes older turns into prose, which can drop exact constraints, negative feedback, file paths, or earlier failures if not stored in files or checks.",
+			SuggestedFix: "Re-state hard constraints in structured files or automated checks; starting fresh at natural topic shifts is optional (thresholds are advisory).",
 			MetricValue:  float64(len(r.Compactions)),
 		})
 	}
@@ -365,7 +371,7 @@ func runDetectors(tr *trace.Trace, r *Report) (failures, keepers []Finding) {
 			StepIndex:    tr.Steps[min(len(tr.Steps)-1, 250)].Index,
 			Evidence:     fmt.Sprintf("%d total steps across %d user turns", m.TotalSteps, m.UserTurns),
 			Mechanism:    "Mixing unrelated topics into one trajectory compounds context distraction, raises cache/token cost per turn, and anchors new tasks to obsolete reasoning frames.",
-			SuggestedFix: "Keep one topic per session and hand off cleanly after verification or at the first compaction boundary.",
+			SuggestedFix: "Keep one topic per session where practical and persist durable decisions to files across handoffs.",
 			MetricValue:  float64(m.TotalSteps),
 		})
 	}
@@ -582,7 +588,7 @@ func runDetectors(tr *trace.Trace, r *Report) (failures, keepers []Finding) {
 			StepIndex:    idx,
 			Evidence:     ev,
 			Mechanism:    "Cached reads are up to 95% cheaper than uncached input (20:1 miss-to-hit ratio, rising to 25:1 with 1.25x cache writes). Switching models mid-session (separate KV tensors) or resuming a large context after idle eviction forces full cold prefills.",
-			SuggestedFix: "Avoid resuming >200k sessions after long idle gaps, wrap up Orchestrator sessions before 180k tokens, and keep thinking_level and non-deferred tool declarations unchanged.",
+			SuggestedFix: "Keep model, thinking_level, and non-deferred tool declarations stable within a session; resuming >200k sessions after long idle gaps triggers cold prefills (180k/200k thresholds are advisory).",
 			MetricValue:  float64(m.ModelSwitchUncachedTokens + m.IdleEvictionUncachedTokens),
 		})
 	}
@@ -762,8 +768,12 @@ func scanVerification(tr *trace.Trace) (theaterIdx int, theaterEv string, verifi
 	turnLastToolIdx := -1
 
 	flushTurn := func() {
-		if turnHasVerify && !turnVerifyFailed && turnLastToolIdx >= 0 {
-			lastPassVerify = turnLastToolIdx
+		if turnHasVerify {
+			if !turnVerifyFailed && turnLastToolIdx >= 0 {
+				lastPassVerify = turnLastToolIdx
+			} else if turnVerifyFailed {
+				lastPassVerify = -1
+			}
 		}
 		turnHasVerify = false
 		turnVerifyFailed = false
@@ -818,13 +828,18 @@ func scanVerification(tr *trace.Trace) (theaterIdx int, theaterEv string, verifi
 			if taskID, passed, ok := parseAsyncTaskCompletion(st.Text); ok {
 				if key, editIdx, found := matchPendingAsync(pendingAsync, taskID); found {
 					delete(pendingAsync, key)
-					if passed && editIdx == lastEdit && lastEdit >= 0 {
-						lastPassVerify = st.Index
+					if editIdx == lastEdit && lastEdit >= 0 {
+						if passed {
+							lastPassVerify = st.Index
+						} else {
+							lastPassVerify = -1
+						}
 					}
 				}
 			}
 		}
 	}
+	flushTurn()
 	return theaterIdx, theaterEv, verifiedIdx
 }
 
@@ -1007,30 +1022,132 @@ func isScratchOrTempPath(p string) bool {
 	return strings.Contains(low, "/.gemini/") && strings.Contains(low, "/scratch/")
 }
 
+func isShellDocTouch(cmd, lastCodePath string) bool {
+	cmd = strings.TrimSpace(cmd)
+	if cmd == "" {
+		return false
+	}
+	for _, step := range review.ShellSteps(cmd) {
+		seg := strings.TrimSpace(step.Text)
+		if seg == "" {
+			continue
+		}
+		fields := strings.Fields(seg)
+		if len(fields) == 0 {
+			continue
+		}
+		idx := 0
+		for idx < len(fields) {
+			if eq := strings.IndexByte(fields[idx], '='); eq > 0 && !strings.ContainsAny(fields[idx][:eq], `'"/`) {
+				idx++
+				continue
+			}
+			break
+		}
+		if idx >= len(fields) {
+			continue
+		}
+		word := strings.ToLower(pathBase(normalizeSlashLower(fields[idx])))
+		args := fields[idx+1:]
+		if word == "echo" || word == "printf" {
+			continue
+		}
+		segLow := strings.ToLower(seg)
+		if strings.Contains(segLow, "open-check.py") || strings.Contains(segLow, "doc_check.py") {
+			return true
+		}
+		switch word {
+		case "cat", "head", "tail", "less", "more", "bat":
+			for _, a := range args {
+				if strings.HasPrefix(a, "-") {
+					continue
+				}
+				if isDocReadTouch(strings.Trim(a, `'"`), lastCodePath) {
+					return true
+				}
+			}
+		case "grep", "rg", "sed":
+			// First positional arg is typically the pattern or sed script.
+			skippedFirst := false
+			for i := 0; i < len(args); i++ {
+				a := args[i]
+				if a == "-e" || a == "-f" {
+					i++
+					skippedFirst = true
+					continue
+				}
+				if strings.HasPrefix(a, "-") {
+					continue
+				}
+				if !skippedFirst {
+					skippedFirst = true
+					continue
+				}
+				if isDocReadTouch(strings.Trim(a, `'"`), lastCodePath) {
+					return true
+				}
+			}
+		case "git":
+			if len(args) >= 2 && (args[0] == "diff" || args[0] == "show") {
+				for _, a := range args[1:] {
+					if strings.HasPrefix(a, "-") {
+						continue
+					}
+					if isDocReadTouch(strings.Trim(a, `'"`), lastCodePath) {
+						return true
+					}
+				}
+			}
+		}
+	}
+	return false
+}
+
 func detectUndocumentedBehaviorChange(tr *trace.Trace) (int, string, bool) {
 	lastCodeEdit := -1
 	lastCodePath := ""
 	lastDocTouch := -1
+	prevDocTouch := -1
+	var pendingShellDoc []bool
 	for _, st := range tr.Steps {
+		if st.Source == "tool" && len(pendingShellDoc) > 0 {
+			isDoc := pendingShellDoc[0]
+			pendingShellDoc = pendingShellDoc[1:]
+			if isDoc && (st.IsError || (st.ExitCode != nil && *st.ExitCode != 0)) {
+				lastDocTouch = prevDocTouch
+			}
+			continue
+		}
 		if st.Source != "assistant" {
 			continue
 		}
+		pendingShellDoc = nil
+		stepPrevDoc := lastDocTouch
+		stepDocPassed := false
 		for _, tc := range st.ToolCalls {
+			isDocShell := false
 			if isEditTool(tc.Name) && tc.Path != "" {
 				if isDocWritePath(tc.Path) {
 					lastDocTouch = st.Index
+					stepDocPassed = true
 				} else if !isTestPath(tc.Path) && !isScratchOrTempPath(tc.Path) {
 					lastCodeEdit = st.Index
 					lastCodePath = tc.Path
 				}
 			} else if isReadTool(tc.Name) && isDocReadTouch(tc.Path, lastCodePath) {
 				lastDocTouch = st.Index
-			} else if isShellTool(tc.Name) {
-				cmdLow := strings.ToLower(tc.Command)
-				if strings.Contains(cmdLow, "open-check.py") || strings.Contains(cmdLow, "doc_check.py") {
-					lastDocTouch = st.Index
+				stepDocPassed = true
+			} else if isShellTool(tc.Name) && isShellDocTouch(tc.Command, lastCodePath) {
+				if !stepDocPassed {
+					prevDocTouch = stepPrevDoc
 				}
+				lastDocTouch = st.Index
+				isDocShell = true
 			}
+			pendingShellDoc = append(pendingShellDoc, isDocShell)
+		}
+		if stepDocPassed {
+			prevDocTouch = st.Index
 		}
 		if lastCodeEdit >= 0 && isDoneClaim(st.Text) && st.TextChars >= 4 && lastDocTouch < lastCodeEdit {
 			return st.Index, fmt.Sprintf("Completion claim at step %d after code edit to %s at step %d with no documentation check or update after it", st.Index, lastCodePath, lastCodeEdit), true
@@ -1054,8 +1171,12 @@ func DetectActiveStopViolations(tr *trace.Trace) []Finding {
 	turnVerifyFailed := false
 	turnLastToolIdx := -1
 	flushTurn := func() {
-		if turnHasVerify && !turnVerifyFailed && turnLastToolIdx >= 0 {
-			lastPassVerify = turnLastToolIdx
+		if turnHasVerify {
+			if !turnVerifyFailed && turnLastToolIdx >= 0 {
+				lastPassVerify = turnLastToolIdx
+			} else if turnVerifyFailed {
+				lastPassVerify = -1
+			}
 		}
 		turnHasVerify = false
 		turnVerifyFailed = false
@@ -1103,8 +1224,12 @@ func DetectActiveStopViolations(tr *trace.Trace) []Finding {
 			if taskID, passed, ok := parseAsyncTaskCompletion(st.Text); ok {
 				if key, editIdx, found := matchPendingAsync(pendingAsync, taskID); found {
 					delete(pendingAsync, key)
-					if passed && editIdx == lastEdit && lastEdit >= 0 {
-						lastPassVerify = st.Index
+					if editIdx == lastEdit && lastEdit >= 0 {
+						if passed {
+							lastPassVerify = st.Index
+						} else {
+							lastPassVerify = -1
+						}
 					}
 				}
 			}
@@ -1118,6 +1243,7 @@ func DetectActiveStopViolations(tr *trace.Trace) []Finding {
 			Severity:     "high",
 			Title:        "Claimed done/fixed without verification after edit",
 			StepIndex:    lastVerifyClaim,
+			StateKey:     fmt.Sprintf("edit%d", lastEdit),
 			Evidence:     fmt.Sprintf("Completion claim at step %d after edit at step %d with no passing verification command in between", lastVerifyClaim, lastEdit),
 			Mechanism:    "RLHF post-training rewards confident, helpful closure phrases, causing models to emit completion claims after editing even when no passing test or runtime check followed.",
 			SuggestedFix: "Require a passing command (exit code 0) after the final file modification before emitting any completion claim.",
@@ -1129,15 +1255,30 @@ func DetectActiveStopViolations(tr *trace.Trace) []Finding {
 	lastCodeEdit := -1
 	lastCodePath := ""
 	lastDocTouch := -1
+	prevDocTouch := -1
 	lastDocClaim := -1
+	var pendingShellDoc []bool
 	for _, st := range tr.Steps {
+		if st.Source == "tool" && len(pendingShellDoc) > 0 {
+			isDoc := pendingShellDoc[0]
+			pendingShellDoc = pendingShellDoc[1:]
+			if isDoc && (st.IsError || (st.ExitCode != nil && *st.ExitCode != 0)) {
+				lastDocTouch = prevDocTouch
+			}
+			continue
+		}
 		if st.Source != "assistant" {
 			continue
 		}
+		pendingShellDoc = nil
+		stepPrevDoc := lastDocTouch
+		stepDocPassed := false
 		for _, tc := range st.ToolCalls {
+			isDocShell := false
 			if isEditTool(tc.Name) && tc.Path != "" {
 				if isDocWritePath(tc.Path) {
 					lastDocTouch = st.Index
+					stepDocPassed = true
 				} else if !isTestPath(tc.Path) && !isScratchOrTempPath(tc.Path) {
 					lastCodeEdit = st.Index
 					lastCodePath = tc.Path
@@ -1145,12 +1286,18 @@ func DetectActiveStopViolations(tr *trace.Trace) []Finding {
 				}
 			} else if isReadTool(tc.Name) && isDocReadTouch(tc.Path, lastCodePath) {
 				lastDocTouch = st.Index
-			} else if isShellTool(tc.Name) {
-				cmdLow := strings.ToLower(tc.Command)
-				if strings.Contains(cmdLow, "open-check.py") || strings.Contains(cmdLow, "doc_check.py") {
-					lastDocTouch = st.Index
+				stepDocPassed = true
+			} else if isShellTool(tc.Name) && isShellDocTouch(tc.Command, lastCodePath) {
+				if !stepDocPassed {
+					prevDocTouch = stepPrevDoc
 				}
+				lastDocTouch = st.Index
+				isDocShell = true
 			}
+			pendingShellDoc = append(pendingShellDoc, isDocShell)
+		}
+		if stepDocPassed {
+			prevDocTouch = st.Index
 		}
 		if lastCodeEdit >= 0 && isDoneClaim(st.Text) && st.TextChars >= 4 {
 			lastDocClaim = st.Index
@@ -1163,6 +1310,7 @@ func DetectActiveStopViolations(tr *trace.Trace) []Finding {
 			Severity:     "medium",
 			Title:        "Claimed done after code change without checking docs",
 			StepIndex:    lastDocClaim,
+			StateKey:     fmt.Sprintf("edit%d", lastCodeEdit),
 			Evidence:     fmt.Sprintf("Completion claim at step %d after code edit to %s at step %d with no documentation check or update after it", lastDocClaim, lastCodePath, lastCodeEdit),
 			Mechanism:    "Agents optimize for passing code tests and stop as soon as tests are green, skipping user-facing docs, changelogs, and open-item records unless gated.",
 			SuggestedFix: "Inspect and update affected docs (README, docs/, skill, changelog, open list) before claiming done or closing the session.",
@@ -1178,6 +1326,7 @@ func DetectActiveStopViolations(tr *trace.Trace) []Finding {
 			Severity:     "high",
 			Title:        "Negative constraint repeated or inverted",
 			StepIndex:    stIdx,
+			StateKey:     fmt.Sprintf("step%d", stIdx),
 			Evidence:     fmt.Sprintf("User forbade %q; model echoed/produced it or user corrected it again at step %d", term, stIdx),
 			Mechanism:    "Attention strongly activates noun tokens even when negated ('don't build a PowerPoint' primes slide/deck structures), especially under low/zero thinking.",
 			SuggestedFix: "State positive target shapes ('single live viewport with inline SVG overlay') and enforce forbidden terms via an automated check before responding.",
@@ -1198,6 +1347,7 @@ func DetectActiveStopViolations(tr *trace.Trace) []Finding {
 				Severity:     "low",
 				Title:        "Manual command handed off without proof",
 				StepIndex:    st.Index,
+				StateKey:     fmt.Sprintf("step%d", st.Index),
 				Evidence:     fmt.Sprintf("Step %d instructs user to run a command without a 'tried:/verified:' proof block", st.Index),
 				Mechanism:    "Models often generate plausible shell instructions from memory rather than running and validating the command in the live environment.",
 				SuggestedFix: "Execute the command directly (or against a stand-in) and cite the verified output before asking the user to run anything.",

@@ -377,7 +377,11 @@ func handleAGYStop(in AntigravityInput, storePath, stateDir string) ([]byte, err
 		if !pinnedFailDet[f.ID] && f.Severity != "high" {
 			continue
 		}
-		key := fmt.Sprintf("%s__%s__step%d", sessKey, f.ID, f.StepIndex)
+		dedupe := f.StateKey
+		if dedupe == "" {
+			dedupe = fmt.Sprintf("step%d", f.StepIndex)
+		}
+		key := fmt.Sprintf("%s__%s__%s", sessKey, f.ID, dedupe)
 		if hasMarker(stateDir, key) {
 			continue
 		}

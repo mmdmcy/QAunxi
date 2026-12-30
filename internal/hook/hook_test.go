@@ -251,13 +251,25 @@ func TestHandleAntigravityPerStepMarkerRearmingAndActiveGating(t *testing.T) {
 	if !strings.Contains(string(out1), `"continue"`) || !strings.Contains(string(out1), "step 2") {
 		t.Fatalf("expected continue on step 2, got %s", out1)
 	}
-	// Retry same step 2 -> allowed (marker conv-rearm__verification-theater__step2).
+	// Retry same step 2 -> allowed (marker anchored on edit step 1).
 	out2, _ := HandleAntigravity(strings.NewReader(payload), storePath, stateDir)
 	if !strings.Contains(string(out2), `"allow"`) {
 		t.Fatalf("expected allow on retry of step 2, got %s", out2)
 	}
 
-	// Turn 2: new edit at step 5 and new violation at step 6 -> MUST re-arm and block once.
+	// Repeating a completion claim at step 3 WITHOUT a new edit must STILL allow (dedupe by edit step).
+	repeatClaim := append(append([]string{}, turn1...),
+		`{"step_index":3,"source":"MODEL","type":"PLANNER_RESPONSE","model":"gemini-4-neon-high","thinking":"still done","content":"Done — still fixed!"}`,
+	)
+	if err := os.WriteFile(trPath, []byte(strings.Join(repeatClaim, "\n")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	outRepeat, _ := HandleAntigravity(strings.NewReader(payload), storePath, stateDir)
+	if !strings.Contains(string(outRepeat), `"allow"`) {
+		t.Fatalf("expected allow on repeated claim without new edit, got %s", outRepeat)
+	}
+
+	// Turn 2: new edit at step 6 and new violation at step 7 -> MUST re-arm and block once.
 	turn2 := append(append([]string{}, turn1...),
 		`{"step_index":3,"source":"USER_EXPLICIT","type":"USER_INPUT","content":"<USER_REQUEST>\nFix another\n</USER_REQUEST>"}`,
 		`{"step_index":4,"source":"MODEL","type":"PLANNER_RESPONSE","model":"gemini-4-neon-high","thinking":"test","tool_calls":[{"name":"run_command","args":{"CommandLine":"go test ./..."}}]}`,
