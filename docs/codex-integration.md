@@ -1,5 +1,7 @@
 # QAunxi Codex Integration
 
+Contents: [What Codex Does With The Skill](#what-codex-does-with-the-skill) · [Local Data Model](#local-data-model) · [Common Commands](#common-commands) · [Product Guardrails](#product-guardrails)
+
 QAunxi has one product loop: a coding agent does the work, then QAunxi reviews what it produced when the user explicitly invokes it. This document covers the Codex plugin, skill, hooks, and watcher. `qaunxi review` also reviews Claude Code sessions (read-only, from `~/.claude/projects/`); it picks whichever agent ran in the folder most recently unless `--agent codex|claude` says otherwise. Hooks and the watcher always review Codex sessions.
 
 The integration still has layers, but they are plumbing around post-run review:

@@ -596,6 +596,8 @@ See [docs/codex-integration.md](docs/codex-integration.md) for how the CLI, Code
 See [docs/qa-agent-doctrine.md](docs/qa-agent-doctrine.md) for the default product QA judgement model.
 See [docs/product-vision.md](docs/product-vision.md) for the living product demands and roadmap.
 See [docs/launch-readiness.md](docs/launch-readiness.md) for public release readiness notes.
+See [docs/operational-security-review.md](docs/operational-security-review.md) for operational security review standards.
+See [docs/handoff.md](docs/handoff.md) for the editable session handoff notes.
 
 ## License And Security
 

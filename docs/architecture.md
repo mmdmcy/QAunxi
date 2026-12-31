@@ -1,5 +1,7 @@
 # QAunxi Architecture
 
+Contents: [Current Pipeline](#current-pipeline) · [Core Boundaries](#core-boundaries) · [Local Codex Ops](#local-codex-ops) · [Live QA Direction](#live-qa-direction) · [Quality Model](#quality-model) · [Cross-Platform Runtime](#cross-platform-runtime)
+
 QAunxi exists to make AI coding-agent output inspectable instead of trusted by default. The LLM is useful, but it is not the control plane. The control plane is evidence capture, deterministic checks, concise summaries, and opt-in stable reports.
 
 ## Current Pipeline

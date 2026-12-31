@@ -1,5 +1,7 @@
 # Gemini 4 Neon and Gemini Helium Architecture Guide
 
+Contents: [Lineup overview](#lineup-overview) · [Gemini 4 Neon (`gemini-4-neon`)](#gemini-4-neon-gemini-4-neon) · [Gemini Helium (`gemini-helium`)](#gemini-helium-gemini-helium) · [Orchestrator (planner + executor pairing)](#orchestrator-planner--executor-pairing) · [Token economics and Orchestrator cache tradeoff](#token-economics-and-orchestrator-cache-tradeoff) · [Recommended model and effort routing matrix](#recommended-model-and-effort-routing-matrix)
+
 This document summarizes the published specifications, reasoning defaults, benchmark positioning, and harness behaviors of the Gemini 4 / Gemini Helium model lineup inside Google Antigravity, based on official documentation read on 2026-12-22 and re-synced on 2026-12-24 (23:57 UTC).
 
 ## Lineup overview

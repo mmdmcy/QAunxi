@@ -1,5 +1,7 @@
 # How LLMs Work and Why Agent Runs Fail
 
+Contents: [1. Self-attention and context dilution](#1-self-attention-and-context-dilution) · [2. KV caching, prefix order, and token economics](#2-kv-caching-prefix-order-and-token-economics) · [3. Autoregressive decoding and self-conditioning](#3-autoregressive-decoding-and-self-conditioning) · [4. Compaction amnesia](#4-compaction-amnesia) · [5. Post-training effects: RLHF, RLVR, and sycophancy](#5-post-training-effects-rlhf-rlvr-and-sycophancy) · [6. Test-time compute, thinking-stop policy, and hidden tokens](#6-test-time-compute-thinking-stop-policy-and-hidden-tokens) · [7. Multi-agent isolation](#7-multi-agent-isolation) · [Failure detector mapping](#failure-detector-mapping)
+
 This reference describes the mechanical properties of autoregressive transformer language models that explain both strong runs and recurring agent failures. Every failure detector in `qaunxi trace` maps directly to one of these mechanisms.
 
 ## 1. Self-attention and context dilution

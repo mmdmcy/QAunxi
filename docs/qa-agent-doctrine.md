@@ -1,5 +1,7 @@
 # QAunxi Agent Doctrine
 
+Contents: [Default Reviewer Persona](#default-reviewer-persona) · [Required Review Loop](#required-review-loop) · [Customer Journey Baseline](#customer-journey-baseline) · [Sensitive Control-Plane Baseline](#sensitive-control-plane-baseline) · [External Document / PDF Deliverable Baseline](#external-document--pdf-deliverable-baseline) · [Agent Follow-Through Baseline](#agent-follow-through-baseline) · [Product Direction](#product-direction)
+
 QAunxi should behave like a product QA agent, not a screenshot linter. These rules describe the default judgement model used when no product-specific script has been supplied.
 
 ## Default Reviewer Persona
